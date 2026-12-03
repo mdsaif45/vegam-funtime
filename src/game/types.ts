@@ -4,10 +4,13 @@ import type { CommentaryLine } from '../central/commentary';
 export type TeamId = 'red' | 'blue';
 export type RoomMode = 'solo' | 'online';
 export type CpuDifficulty = 'chill' | 'turbo' | 'demon';
+export type TugChallengeType = 'typing' | 'math';
+export type TugChallengeDifficulty = 'easy' | 'medium' | 'hard';
 export type MatchPhase = 'lobby' | 'playing' | 'paused' | 'gameover';
 
 export interface WordPrompt {
-  text: string;
+  text: string; // Exact string user types (word in typing mode, integer answer in math mode)
+  display?: string; // Equation shown in math mode, e.g. "14 × 6 ="
   isPower: boolean;
 }
 
@@ -54,6 +57,8 @@ export interface TugRoomState {
   mode: RoomMode;
   phase: MatchPhase;
   difficulty: CpuDifficulty;
+  challengeType: TugChallengeType;
+  challengeDifficulty: TugChallengeDifficulty;
   ropePos: number; // -100 (Red wins) to +100 (Blue wins)
   ropeVelocity: number;
   redPower: number;
@@ -79,9 +84,25 @@ export interface KeystrokeOutcome {
 }
 
 export type ClientWsMessage =
-  | { type: 'room:join'; roomCode: string; name: string; role: 'player' | 'spectator'; mode?: RoomMode; difficulty?: CpuDifficulty }
+  | {
+      type: 'room:join';
+      roomCode: string;
+      name: string;
+      role: 'player' | 'spectator';
+      mode?: RoomMode;
+      difficulty?: CpuDifficulty;
+      challengeType?: TugChallengeType;
+      challengeDifficulty?: TugChallengeDifficulty;
+    }
   | { type: 'room:switch_team' }
-  | { type: 'room:set_config'; difficulty?: CpuDifficulty; mode?: RoomMode; botCount?: number }
+  | {
+      type: 'room:set_config';
+      difficulty?: CpuDifficulty;
+      mode?: RoomMode;
+      botCount?: number;
+      challengeType?: TugChallengeType;
+      challengeDifficulty?: TugChallengeDifficulty;
+    }
   | { type: 'room:add_bot'; team?: TeamId }
   | { type: 'room:remove_bot'; botId?: string }
   | { type: 'room:start' }

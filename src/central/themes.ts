@@ -1,4 +1,4 @@
-export type ThemeId = 'hub' | 'tug-of-war';
+export type ThemeId = 'hub' | 'tug-of-war' | 'throttle-jack';
 
 export interface WorldTheme {
   id: ThemeId;
@@ -83,7 +83,7 @@ export const THEME_REGISTRY: Record<ThemeId, WorldTheme> = {
   'tug-of-war': {
     id: 'tug-of-war',
     name: 'Tug of War: Keystroke Clash',
-    tagline: 'Type fast. Pull hard. Drop them in the mud.',
+    tagline: 'Type fast or solve math. Pull hard. Drop them in the mud.',
     soundPack: 'tug-of-war',
     fonts: {
       display: "'Barlow Condensed', system-ui, sans-serif",
@@ -117,6 +117,45 @@ export const THEME_REGISTRY: Record<ThemeId, WorldTheme> = {
     spacing: {
       sectionGap: '1.25rem',
       cardRadius: '0.875rem',
+    },
+  },
+  'throttle-jack': {
+    id: 'throttle-jack',
+    name: 'Throttle Jack: Nitro Brawl',
+    tagline: 'Brawl at 180 mph. Hijack faster bikes mid-race. Own the canyon.',
+    soundPack: 'throttle-jack',
+    fonts: {
+      display: "'Antonio', 'Barlow Condensed', system-ui, sans-serif",
+      body: "'DM Sans', system-ui, sans-serif",
+      mono: "'JetBrains Mono', ui-monospace, monospace",
+    },
+    colors: {
+      bg: '#0E0B12',
+      surface: '#191421',
+      surfaceElevated: '#241D30',
+      border: 'rgba(132, 204, 22, 0.24)',
+      text: '#F8FAFC',
+      textMuted: '#C4B5C8',
+      accent: '#84CC16',
+      accentSecondary: '#F97316',
+      teamRed: '#F97316',
+      teamRedDeep: '#9A3412',
+      teamBlue: '#84CC16',
+      teamBlueDeep: '#3F6212',
+      danger: '#EF4444',
+      success: '#84CC16',
+      powerGold: '#FACC15',
+    },
+    gradients: {
+      heroScrim: 'linear-gradient(180deg, rgba(14,11,18,0.45) 0%, rgba(14,11,18,0.94) 100%)',
+      cardOverlay: 'linear-gradient(180deg, rgba(14,11,18,0.12) 0%, rgba(14,11,18,0.95) 100%)',
+      ctaPrimary: 'linear-gradient(135deg, #84CC16 0%, #65A30D 100%)',
+      arenaFloor: 'linear-gradient(180deg, #1E1B26 0%, #110E17 100%)',
+      dangerZone: 'linear-gradient(90deg, rgba(249,115,22,0.3) 0%, rgba(132,204,22,0.3) 100%)',
+    },
+    spacing: {
+      sectionGap: '1rem',
+      cardRadius: '0.75rem',
     },
   },
 };

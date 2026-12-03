@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
-import { applyThemeToDocument, soundEngine } from './central';
+import { applyThemeToDocument, soundEngine, type PlayableGameId } from './central';
 import { LandingHub } from './components/LandingHub';
+import { ThrottleJackGame } from './components/ThrottleJackGame';
 import { TugOfWarGame } from './components/TugOfWarGame';
 import { generateRoomCode } from './game/tugEngine';
 import type { RoomMode } from './game/types';
 
 interface ActiveGameSession {
-  gameId: 'tug-of-war';
+  gameId: PlayableGameId;
   roomCode: string;
   mode: RoomMode;
   role: 'player' | 'spectator';
@@ -17,13 +18,15 @@ function readInitialSessionFromUrl(): ActiveGameSession | null {
   if (typeof window === 'undefined') return null;
   const params = new URLSearchParams(window.location.search);
   const autoStart = params.get('autostart') === '1';
-  const game = params.get('game');
+  const gameParam = params.get('game');
+  const resolvedGame: PlayableGameId =
+    gameParam === 'throttle-jack' ? 'throttle-jack' : 'tug-of-war';
   const rawRoom = params.get('room')?.trim().toUpperCase();
   const roleParam = params.get('role') === 'spectator' ? 'spectator' : 'player';
 
   if (autoStart) {
     return {
-      gameId: 'tug-of-war',
+      gameId: resolvedGame,
       roomCode: rawRoom && /^[A-Z0-9-]{4,12}$/.test(rawRoom) ? rawRoom : generateRoomCode(),
       mode: rawRoom ? 'online' : 'solo',
       role: roleParam,
@@ -31,9 +34,13 @@ function readInitialSessionFromUrl(): ActiveGameSession | null {
     };
   }
 
-  if (game === 'tug-of-war' || (rawRoom && /^[A-Z0-9-]{4,12}$/.test(rawRoom))) {
+  if (
+    gameParam === 'tug-of-war' ||
+    gameParam === 'throttle-jack' ||
+    (rawRoom && /^[A-Z0-9-]{4,12}$/.test(rawRoom))
+  ) {
     return {
-      gameId: 'tug-of-war',
+      gameId: resolvedGame,
       roomCode: rawRoom && /^[A-Z0-9-]{4,12}$/.test(rawRoom) ? rawRoom : generateRoomCode(),
       mode: params.get('mode') === 'solo' ? 'solo' : 'online',
       role: roleParam,
@@ -70,7 +77,7 @@ export default function App() {
     roomCode,
     role = 'player',
   }: {
-    gameId: 'tug-of-war';
+    gameId: PlayableGameId;
     mode: 'online' | 'solo';
     roomCode?: string;
     role?: 'player' | 'spectator';
@@ -102,9 +109,24 @@ export default function App() {
   };
 
   if (session) {
+    if (session.gameId === 'throttle-jack') {
+      return (
+        <ThrottleJackGame
+          key={`bike-${session.roomCode}-${session.role}`}
+          roomCode={session.roomCode}
+          initialMode={session.mode}
+          initialRole={session.role}
+          autoStart={session.autoStart}
+          muted={muted}
+          onToggleMute={handleToggleMute}
+          onExitHub={handleExitHub}
+        />
+      );
+    }
+
     return (
       <TugOfWarGame
-        key={`${session.roomCode}-${session.role}`}
+        key={`tug-${session.roomCode}-${session.role}`}
         roomCode={session.roomCode}
         initialMode={session.mode}
         initialRole={session.role}

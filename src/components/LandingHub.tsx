@@ -6,12 +6,13 @@ import {
   GAME_CATALOG,
   soundEngine,
   type BuilderAnimState,
+  type PlayableGameId,
 } from '../central';
 import { NotebookGridBackground } from './NotebookGridBackground';
 
 export interface LandingHubProps {
   onOpenGame: (opts: {
-    gameId: 'tug-of-war';
+    gameId: PlayableGameId;
     mode: 'online' | 'solo';
     roomCode?: string;
     role?: 'player' | 'spectator';
@@ -30,11 +31,9 @@ export const LandingHub: React.FC<LandingHubProps> = ({
   const [joinError, setJoinError] = useState<string | null>(null);
   const [builderState, setBuilderState] = useState<BuilderAnimState>('hammering');
   const [builderQuipIndex, setBuilderQuipIndex] = useState<number | null>(null);
-  const [imgFailed, setImgFailed] = useState(false);
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
 
-  const primaryGame = GAME_CATALOG[0];
-
-  const handleJoinSubmit = (e: React.FormEvent) => {
+  const handleJoinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = joinCode.trim().toUpperCase();
     if (!/^[A-Z0-9-]{4,12}$/.test(cleaned)) {
@@ -43,8 +42,22 @@ export const LandingHub: React.FC<LandingHubProps> = ({
     }
     setJoinError(null);
     soundEngine.playUiClick();
+
+    let targetGame: PlayableGameId = 'tug-of-war';
+    try {
+      const res = await fetch(`/api/rooms/${encodeURIComponent(cleaned)}`);
+      if (res.ok) {
+        const info = (await res.json()) as { gameId?: string };
+        if (info.gameId === 'throttle-jack') {
+          targetGame = 'throttle-jack';
+        }
+      }
+    } catch {
+      // Fallback to Tug of War if lookup fails
+    }
+
     onOpenGame({
-      gameId: 'tug-of-war',
+      gameId: targetGame,
       mode: 'online',
       roomCode: cleaned,
       role: joinRole,
@@ -213,83 +226,100 @@ export const LandingHub: React.FC<LandingHubProps> = ({
               </p>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-              {/* Card 1: Tug of War (Typing Fast) — Featured 7 columns */}
-              <article className="lg:col-span-7 group relative flex flex-col overflow-hidden rounded-2xl bg-[#111824] border border-slate-700/70 transition-transform duration-200 hover:-translate-y-1">
-                <div className="relative h-[240px] sm:h-[260px] w-full overflow-hidden bg-[#221712]">
-                  {!imgFailed ? (
-                    <img
-                      src={primaryGame.artworkUrl}
-                      alt="Crimson and Cyan athletes clashing in Tug of War: Keystroke Clash colosseum"
-                      referrerPolicy="no-referrer"
-                      onError={() => setImgFailed(true)}
-                      className="h-full w-full object-cover object-center transition-transform duration-300 group-hover:scale-[1.03]"
-                    />
-                  ) : (
-                    <div
-                      className="flex h-full w-full items-center justify-center"
-                      style={{ background: primaryGame.fallbackGradient }}
-                    >
-                      <Gamepad2 className="w-16 h-16 text-amber-300/80" />
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6 items-stretch">
+              {GAME_CATALOG.map((game) => {
+                const isBike = game.id === 'throttle-jack';
+                const imgBroken = Boolean(failedImages[game.id]);
+                return (
+                  <article
+                    key={game.id}
+                    data-testid={`game-card-${game.id}`}
+                    className={`group relative flex flex-col overflow-hidden rounded-2xl bg-[#111824] border transition-transform duration-200 hover:-translate-y-1 ${
+                      isBike ? 'border-lime-500/45' : 'border-slate-700/70'
+                    }`}
+                  >
+                    <div className="relative h-[220px] w-full overflow-hidden bg-[#1B1722]">
+                      {!imgBroken ? (
+                        <img
+                          src={game.artworkUrl}
+                          alt={`${game.title} arena key art`}
+                          referrerPolicy="no-referrer"
+                          onError={() =>
+                            setFailedImages((prev) => ({ ...prev, [game.id]: true }))
+                          }
+                          className="h-full w-full object-cover object-center transition-transform duration-300 group-hover:scale-[1.03]"
+                        />
+                      ) : (
+                        <div
+                          className="flex h-full w-full items-center justify-center"
+                          style={{ background: game.fallbackGradient }}
+                        >
+                          <Gamepad2 className="w-16 h-16 text-amber-300/80" />
+                        </div>
+                      )}
+                      <div
+                        className="absolute inset-0 pointer-events-none"
+                        style={{
+                          background:
+                            'linear-gradient(180deg, rgba(17,24,36,0.04) 0%, rgba(17,24,36,0.28) 58%, rgba(17,24,36,0.96) 100%)',
+                        }}
+                      />
                     </div>
-                  )}
-                  <div
-                    className="absolute inset-0 pointer-events-none"
-                    style={{
-                      background:
-                        'linear-gradient(180deg, rgba(17,24,36,0.04) 0%, rgba(17,24,36,0.28) 58%, rgba(17,24,36,0.96) 100%)',
-                    }}
-                  />
-                </div>
 
-                <div className="flex flex-1 flex-col justify-between p-5 pt-2.5">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-amber-300/90 mb-1.5">
-                      <span>Fast-Typing Rope Battle</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-slate-300">2–6 Online or Solo vs CPU</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-sky-300">Spectators & Commentary</span>
+                    <div className="flex flex-1 flex-col justify-between p-5 pt-2.5">
+                      <div>
+                        <p
+                          className={`text-xs font-medium mb-1.5 ${
+                            isBike ? 'text-lime-400' : 'text-amber-300/90'
+                          }`}
+                        >
+                          {game.metaLine}
+                        </p>
+
+                        <h3 className="font-vf-display text-2xl font-extrabold tracking-tight text-white">
+                          {game.title}
+                        </h3>
+
+                        <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
+                          {game.description}
+                        </p>
+                      </div>
+
+                      <div className="mt-4 flex flex-wrap items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundEngine.playUiClick();
+                            onOpenGame({ gameId: game.id, mode: 'online' });
+                          }}
+                          className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-slate-950 text-sm font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 ${
+                            isBike
+                              ? 'bg-lime-400 hover:bg-lime-300 focus-visible:outline-lime-400'
+                              : 'bg-amber-400 hover:bg-amber-300 focus-visible:outline-amber-400'
+                          }`}
+                        >
+                          {game.primaryCta}
+                          <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundEngine.playUiClick();
+                            onOpenGame({ gameId: game.id, mode: 'solo' });
+                          }}
+                          className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-sm font-semibold border border-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
+                        >
+                          {game.soloCta}
+                        </button>
+                      </div>
                     </div>
+                  </article>
+                );
+              })}
 
-                    <h3 className="font-vf-display text-2xl font-extrabold tracking-tight text-white">
-                      {primaryGame.title}
-                    </h3>
-
-                    <p className="mt-1.5 text-sm leading-relaxed text-slate-300">
-                      {primaryGame.description}
-                    </p>
-                  </div>
-
-                  <div className="mt-4 flex flex-wrap items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        soundEngine.playUiClick();
-                        onOpenGame({ gameId: 'tug-of-war', mode: 'online' });
-                      }}
-                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-sm font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
-                    >
-                      Play Tug of War
-                      <ArrowRight className="w-4 h-4" aria-hidden="true" />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        soundEngine.playUiClick();
-                        onOpenGame({ gameId: 'tug-of-war', mode: 'solo' });
-                      }}
-                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-sm font-semibold border border-slate-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
-                    >
-                      Solo vs CPU
-                    </button>
-                  </div>
-                </div>
-              </article>
-
-              {/* Card 2: Untitled Next Game Construction Card (Bob-the-Builder Animation) — 5 columns */}
-              <div className="lg:col-span-5 flex flex-col">
+              {/* Card 3: Untitled Next Game Construction Card (Bob-the-Builder Animation) */}
+              <div className="flex flex-col md:col-span-2 xl:col-span-1">
                 <button
                   type="button"
                   onClick={handleBuilderClick}
@@ -298,7 +328,7 @@ export const LandingHub: React.FC<LandingHubProps> = ({
                   className="group relative flex flex-1 flex-col justify-between overflow-hidden rounded-2xl bg-[#111824] border border-dashed border-amber-500/45 text-left transition-all duration-200 hover:border-amber-400/80 hover:-translate-y-1 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400 min-h-[360px]"
                 >
                   {/* Full animated Bob-the-Builder construction stage (intentionally NO game title) */}
-                  <div className="relative h-[260px] w-full bg-[#151D2B]">
+                  <div className="relative h-[220px] w-full bg-[#151D2B]">
                     <BuilderCharacterScene animState={builderState} />
                   </div>
 
@@ -311,7 +341,7 @@ export const LandingHub: React.FC<LandingHubProps> = ({
                     <p className="mt-2 text-sm leading-relaxed text-slate-300">
                       {builderQuipIndex !== null
                         ? BUILDER_QUIPS[builderQuipIndex]
-                        : 'Our hard-hat crew is hammering away on the next arena. Check back soon while you dominate Tug of War.'}
+                        : 'Our hard-hat crew is already hammering away on the next arena. Jump into Tug of War or Throttle Jack while we build.'}
                     </p>
                   </div>
                 </button>
@@ -320,8 +350,8 @@ export const LandingHub: React.FC<LandingHubProps> = ({
           </section>
 
           {/* How It Works Editorial Strip */}
-          <section id="how-to-play" className="mt-16 pt-10 border-t border-slate-800/80">
-            <h2 className="font-vf-display text-xl md:text-2xl font-bold text-slate-100 mb-7">
+          <section id="how-to-play" className="mt-14 pt-9 border-t border-slate-800/80">
+            <h2 className="font-vf-display text-xl md:text-2xl font-bold text-slate-100 mb-6">
               How Vegam Funtime Works
             </h2>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
@@ -331,19 +361,19 @@ export const LandingHub: React.FC<LandingHubProps> = ({
                   <span>01. Share a Room Link</span>
                 </div>
                 <p className="text-sm leading-relaxed text-slate-400">
-                  Create an online room for up to 6 players (3v3), copy the player or spectator link,
-                  and start as soon as 2 challengers join — or practice solo against CPU bots.
+                  Create an online room for up to 6 players, copy the player or spectator link, and
+                  launch immediately with friends — or sharpen skills solo against CPU rivals.
                 </p>
               </div>
 
               <div>
-                <div className="flex items-center gap-2 text-amber-400 text-sm font-semibold mb-2">
+                <div className="flex items-center gap-2 text-lime-400 text-sm font-semibold mb-2">
                   <Gamepad2 className="w-4 h-4" aria-hidden="true" />
-                  <span>02. Type Fast, Pull Hard</span>
+                  <span>02. Every Game Transforms</span>
                 </div>
                 <p className="text-sm leading-relaxed text-slate-400">
-                  Every accurate keystroke cranks rope tension. Chain streaks and nail golden Power
-                  Words for 2x heave force while dodging typo stumbles.
+                  Crack rapid typing or math blitz equations in Tug of War, or brawl at 180 mph and
+                  hijack rival superbikes in Throttle Jack — each with its own look, font, and sound.
                 </p>
               </div>
 
@@ -353,8 +383,8 @@ export const LandingHub: React.FC<LandingHubProps> = ({
                   <span>03. Spectate & Heckle Live</span>
                 </div>
                 <p className="text-sm leading-relaxed text-slate-400">
-                  Room full or want to watch? Join as a spectator to drop crowd cheers and read live
-                  comedy play-by-play roasting every slip and comeback.
+                  Room full or want to watch? Join as a spectator to drop crowd cheers, follow the
+                  live highway radar, and read comedy play-by-play roasting every slip and steal.
                 </p>
               </div>
             </div>

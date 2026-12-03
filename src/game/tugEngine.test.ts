@@ -136,3 +136,50 @@ test('spectators can join unlimited and fire live cheers with funny commentary',
   assert.equal(room.recentCheers.length, 1);
   assert.ok(room.commentary.some((c) => c.event === 'spectator_cheer'));
 });
+
+test('math problem mode generates valid integer equations across easy/medium/hard and pulls rope on exact answer', () => {
+  for (const diff of ['easy', 'medium', 'hard'] as const) {
+    const room = createInitialRoom(`VF-M${diff[0].toUpperCase()}`, 'solo', 'chill', 'math', diff);
+    addPlayerToRoom(room, 'p1', 'MathWhiz', { team: 'red', rng: fixedRng });
+    ensureSoloBots(room, 1, fixedRng);
+    startMatch(room, 1000, fixedRng);
+
+    const p = room.players[0];
+    assert.ok(p.currentWord.display && p.currentWord.display.includes('='), `Expected equation display for ${diff}`);
+    assert.match(p.currentWord.text, /^\d+$/, `Expected positive integer answer for ${diff}`);
+
+    // Non-digit keys are ignored in math mode
+    const ignored = processKeystroke(room, 'p1', 'a', 1100, fixedRng);
+    assert.equal(ignored, null);
+
+    // Solving exact digits completes problem and pulls left (negative)
+    const answer = p.currentWord.text;
+    for (let i = 0; i < answer.length; i++) {
+      const res = processKeystroke(room, 'p1', answer[i], 1150 + i * 60, fixedRng);
+      assert.ok(res);
+      assert.equal(res.correct, true);
+      if (i === answer.length - 1) {
+        assert.equal(res.wordCompleted, true);
+      }
+    }
+    assert.equal(p.wordsCompleted, 1);
+    assert.ok(room.ropeVelocity < 0);
+  }
+});
+
+test('math mode wrong digit triggers math_wrong commentary and stumble penalty', () => {
+  const room = createInitialRoom('VF-MWNG', 'online', 'chill', 'math', 'medium');
+  addPlayerToRoom(room, 'p1', 'CalcKid', { team: 'red', rng: fixedRng });
+  addPlayerToRoom(room, 'p2', 'Rival', { team: 'blue', rng: fixedRng });
+  startMatch(room, 1000, fixedRng);
+
+  const p = room.players[0];
+  p.currentWord = { display: '7 × 8 =', text: '56', isPower: false };
+  p.typedIndex = 0;
+
+  const wrong = processKeystroke(room, 'p1', '9', 1200, fixedRng);
+  assert.ok(wrong);
+  assert.equal(wrong.correct, false);
+  assert.equal(p.characterState, 'stumble');
+  assert.equal(wrong.newCommentary?.event, 'math_wrong');
+});

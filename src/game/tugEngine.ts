@@ -61,9 +61,17 @@ export function createPlayer(
   id: string,
   name: string,
   team: TeamId,
-  opts: { isBot?: boolean; isHost?: boolean; rng?: () => number } = {}
+  opts: {
+    isBot?: boolean;
+    isHost?: boolean;
+    rng?: () => number;
+    challengeType?: TugRoomState['challengeType'];
+    challengeDifficulty?: TugRoomState['challengeDifficulty'];
+  } = {}
 ): TugPlayer {
   const rng = opts.rng ?? Math.random;
+  const cType = opts.challengeType ?? 'typing';
+  const cDiff = opts.challengeDifficulty ?? 'medium';
   return {
     id,
     name: sanitizeName(name, opts.isBot ? 'CPU Bot' : 'Player'),
@@ -71,9 +79,9 @@ export function createPlayer(
     isBot: Boolean(opts.isBot),
     isHost: Boolean(opts.isHost),
     connected: true,
-    currentWord: pickNextWord(0, rng),
+    currentWord: pickNextWord(0, rng, cType, cDiff),
     typedIndex: 0,
-    upcomingWords: [pickNextWord(1, rng), pickNextWord(2, rng)],
+    upcomingWords: [pickNextWord(1, rng, cType, cDiff), pickNextWord(2, rng, cType, cDiff)],
     wordsCompleted: 0,
     charsTyped: 0,
     typos: 0,
@@ -89,7 +97,9 @@ export function createPlayer(
 export function createInitialRoom(
   code: string,
   mode: RoomMode = 'online',
-  difficulty: CpuDifficulty = 'turbo'
+  difficulty: CpuDifficulty = 'turbo',
+  challengeType: TugRoomState['challengeType'] = 'typing',
+  challengeDifficulty: TugRoomState['challengeDifficulty'] = 'medium'
 ): TugRoomState {
   return {
     code,
@@ -97,6 +107,8 @@ export function createInitialRoom(
     mode,
     phase: 'lobby',
     difficulty,
+    challengeType,
+    challengeDifficulty,
     ropePos: 0,
     ropeVelocity: 0,
     redPower: 0,
@@ -145,6 +157,8 @@ export function addPlayerToRoom(
     isBot: opts.isBot,
     isHost,
     rng: opts.rng,
+    challengeType: room.challengeType,
+    challengeDifficulty: room.challengeDifficulty,
   });
   room.players.push(player);
   return { ok: true, player };
@@ -258,14 +272,17 @@ export function startMatch(
     p.wpm = 0;
     p.totalPullForce = 0;
     p.typedIndex = 0;
-    p.currentWord = pickNextWord(0, rng);
-    p.upcomingWords = [pickNextWord(1, rng), pickNextWord(2, rng)];
+    p.currentWord = pickNextWord(0, rng, room.challengeType, room.challengeDifficulty);
+    p.upcomingWords = [
+      pickNextWord(1, rng, room.challengeType, room.challengeDifficulty),
+      pickNextWord(2, rng, room.challengeType, room.challengeDifficulty),
+    ];
     p.characterState = 'ready';
     p.stateUntilMs = nowMs + 600;
     if (p.isBot) {
       const profile = CPU_PROFILES[room.difficulty];
-      // Give players a gentle 1.2s head-start before bots start pulling hard
-      p.nextBotCharAtMs = nowMs + 1200 + Math.round((1000 / profile.charsPerSec) * rng());
+      const mathThinkBonus = room.challengeType === 'math' ? 1100 : 0;
+      p.nextBotCharAtMs = nowMs + 1200 + mathThinkBonus + Math.round((1000 / profile.charsPerSec) * rng());
     }
   }
 
@@ -280,10 +297,19 @@ export function pushCommentary(room: TugRoomState, line: ReturnType<typeof creat
   }
 }
 
-export function calculateWordPullImpulse(wordLength: number, streak: number, isPowerWord: boolean): number {
+export function calculateWordPullImpulse(
+  wordLength: number,
+  streak: number,
+  isPowerWord: boolean,
+  challengeType: TugRoomState['challengeType'] = 'typing',
+  challengeDifficulty: TugRoomState['challengeDifficulty'] = 'medium'
+): number {
   const streakMultiplier = 1 + Math.min(streak, 10) * 0.08;
   const powerMultiplier = isPowerWord ? 1.85 : 1;
-  return Number(((5 + wordLength * 1.15) * streakMultiplier * powerMultiplier).toFixed(2));
+  // Math equations have shorter numeric answers (2-3 digits), so scale base heave fairly!
+  const diffBonus = challengeDifficulty === 'hard' ? 1.3 : challengeDifficulty === 'medium' ? 1.12 : 1;
+  const basePull = challengeType === 'math' ? 10.5 + wordLength * 1.4 : 5 + wordLength * 1.15;
+  return Number((basePull * diffBonus * streakMultiplier * powerMultiplier).toFixed(2));
 }
 
 export function processKeystroke(
@@ -298,7 +324,9 @@ export function processKeystroke(
   if (!player) return null;
 
   const key = rawKey.toLowerCase();
-  if (key.length !== 1 || !/^[a-z0-9 '-]$/.test(key)) {
+  if (room.challengeType === 'math') {
+    if (key.length !== 1 || !/^[0-9-]$/.test(key)) return null;
+  } else if (key.length !== 1 || !/^[a-z0-9 '-]$/.test(key)) {
     return null;
   }
 
@@ -314,10 +342,13 @@ export function processKeystroke(
     player.charsTyped += 1;
 
     const elapsedMin = Math.max((room.elapsedMs || 1000) / 60000, 0.03);
-    player.wpm = Math.round(player.charsTyped / 5 / elapsedMin);
+    player.wpm =
+      room.challengeType === 'math'
+        ? Math.round((player.wordsCompleted + player.typedIndex * 0.25) / elapsedMin)
+        : Math.round(player.charsTyped / 5 / elapsedMin);
 
     // Immediate micro-tug for crisp responsiveness
-    const microImpulse = 1.45 * teamScale;
+    const microImpulse = (room.challengeType === 'math' ? 2.1 : 1.45) * teamScale;
     room.ropeVelocity = clamp(
       room.ropeVelocity + dir * microImpulse,
       -ARENA_PHYSICS.maxVelocity,
@@ -335,7 +366,13 @@ export function processKeystroke(
       if (player.streak > player.bestStreak) player.bestStreak = player.streak;
 
       const wordImpulse =
-        calculateWordPullImpulse(player.currentWord.text.length, player.streak, wasPower) * teamScale;
+        calculateWordPullImpulse(
+          player.currentWord.text.length,
+          player.streak,
+          wasPower,
+          room.challengeType,
+          room.challengeDifficulty
+        ) * teamScale;
       room.ropeVelocity = clamp(
         room.ropeVelocity + dir * wordImpulse,
         -ARENA_PHYSICS.maxVelocity,
@@ -348,17 +385,29 @@ export function processKeystroke(
       player.characterState = wasPower || player.streak >= 3 ? 'hardPull' : 'pulling';
       player.stateUntilMs = nowMs + 650;
 
-      // Advance word queue
-      const nextWord = player.upcomingWords.shift() ?? pickNextWord(player.wordsCompleted, rng);
+      // Advance word/problem queue
+      const nextWord =
+        player.upcomingWords.shift() ??
+        pickNextWord(player.wordsCompleted, rng, room.challengeType, room.challengeDifficulty);
       player.currentWord = nextWord;
-      player.upcomingWords.push(pickNextWord(player.wordsCompleted + player.upcomingWords.length + 1, rng));
+      player.upcomingWords.push(
+        pickNextWord(
+          player.wordsCompleted + player.upcomingWords.length + 1,
+          rng,
+          room.challengeType,
+          room.challengeDifficulty
+        )
+      );
       player.typedIndex = 0;
 
       if (wasPower) {
-        newCommentary = createCommentaryLine('power_word', {
-          player: player.name,
-          team: player.team,
-        });
+        newCommentary = createCommentaryLine(
+          room.challengeType === 'math' ? 'math_power' : 'power_word',
+          {
+            player: player.name,
+            team: player.team,
+          }
+        );
         pushCommentary(room, newCommentary);
       } else if (player.streak === 3 || player.streak === 5 || (player.streak >= 8 && player.streak % 4 === 0)) {
         newCommentary = createCommentaryLine('word_streak', {
@@ -389,7 +438,7 @@ export function processKeystroke(
     };
   }
 
-  // Typo stumble penalty
+  // Typo / wrong math digit stumble penalty
   player.typos += 1;
   const hadStreak = player.streak >= 2;
   player.streak = 0;
@@ -404,10 +453,13 @@ export function processKeystroke(
   );
 
   if (hadStreak || player.typos % 4 === 1) {
-    newCommentary = createCommentaryLine('typo_stumble', {
-      player: player.name,
-      team: player.team,
-    });
+    newCommentary = createCommentaryLine(
+      room.challengeType === 'math' ? 'math_wrong' : 'typo_stumble',
+      {
+        player: player.name,
+        team: player.team,
+      }
+    );
     pushCommentary(room, newCommentary);
   }
 
@@ -431,21 +483,32 @@ export function stepArenaPhysics(
   const dt = Math.min(Math.max(rawDtSec, 0), 0.05);
   room.elapsedMs += Math.round(dt * 1000);
 
-  // Step CPU bots with realistic cadence & occasional typos
+  // Step CPU bots with realistic cadence & occasional mistakes
   const profile = CPU_PROFILES[room.difficulty];
+  const mathThinkMs =
+    room.challengeType === 'math'
+      ? room.challengeDifficulty === 'hard'
+        ? 1950
+        : room.challengeDifficulty === 'medium'
+          ? 1350
+          : 950
+      : 0;
+
   for (const p of room.players) {
     if (!p.isBot) continue;
     if (!p.nextBotCharAtMs) {
-      p.nextBotCharAtMs = nowMs + 600;
+      p.nextBotCharAtMs = nowMs + 600 + mathThinkMs;
     }
     if (nowMs >= p.nextBotCharAtMs) {
-      const targetChar = p.currentWord.text[p.typedIndex] ?? 'a';
+      const targetChar = p.currentWord.text[p.typedIndex] ?? '0';
       const makeTypo = rng() < profile.typoRate;
-      const charToType = makeTypo ? (targetChar === 'z' ? 'x' : 'z') : targetChar;
-      processKeystroke(room, p.id, charToType, nowMs, rng);
-      const jitter = 0.72 + rng() * 0.56;
+      const wrongChar = room.challengeType === 'math' ? (targetChar === '9' ? '8' : '9') : targetChar === 'z' ? 'x' : 'z';
+      const charToType = makeTypo ? wrongChar : targetChar;
+      const out = processKeystroke(room, p.id, charToType, nowMs, rng);
+      const jitter = 0.75 + rng() * 0.5;
       const intervalMs = (1000 / profile.charsPerSec) * jitter;
-      p.nextBotCharAtMs = nowMs + Math.round(intervalMs + (makeTypo ? 280 : 0));
+      const postSolvePause = out?.wordCompleted ? mathThinkMs : 0;
+      p.nextBotCharAtMs = nowMs + Math.round(intervalMs + postSolvePause + (makeTypo ? 280 : 0));
     }
   }
 

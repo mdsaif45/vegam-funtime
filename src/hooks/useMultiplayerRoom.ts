@@ -6,6 +6,8 @@ import type {
   RoomMode,
   ServerWsMessage,
   TeamId,
+  TugChallengeDifficulty,
+  TugChallengeType,
   TugRoomState,
 } from '../game/types';
 
@@ -19,11 +21,15 @@ export interface UseMultiplayerRoomOptions {
   onFeedback?: (outcome: KeystrokeOutcome) => void;
 }
 
-export function buildShareUrl(roomCode: string, role: 'player' | 'spectator'): string {
+export function buildShareUrl(
+  roomCode: string,
+  role: 'player' | 'spectator',
+  gameId: 'tug-of-war' | 'throttle-jack' = 'tug-of-war'
+): string {
   if (typeof window === 'undefined') return '';
   const url = new URL(window.location.href);
   url.search = '';
-  url.searchParams.set('game', 'tug-of-war');
+  url.searchParams.set('game', gameId);
   url.searchParams.set('room', roomCode);
   if (role === 'spectator') {
     url.searchParams.set('role', 'spectator');
@@ -152,8 +158,13 @@ export function useMultiplayerRoom({
 
   const switchTeam = useCallback(() => send({ type: 'room:switch_team' }), [send]);
   const setConfig = useCallback(
-    (cfg: { difficulty?: CpuDifficulty; mode?: RoomMode; botCount?: number }) =>
-      send({ type: 'room:set_config', ...cfg }),
+    (cfg: {
+      difficulty?: CpuDifficulty;
+      mode?: RoomMode;
+      botCount?: number;
+      challengeType?: TugChallengeType;
+      challengeDifficulty?: TugChallengeDifficulty;
+    }) => send({ type: 'room:set_config', ...cfg }),
     [send]
   );
   const addBot = useCallback((team?: TeamId) => send({ type: 'room:add_bot', team }), [send]);

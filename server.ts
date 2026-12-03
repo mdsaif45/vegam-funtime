@@ -25,6 +25,11 @@ import type {
   TeamId,
   TugRoomState,
 } from './src/game/types.ts';
+import {
+  createCommentaryLine,
+  SPECTATOR_CHEERS,
+  type CommentaryLine,
+} from './src/central/commentary.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -172,12 +177,94 @@ setInterval(() => {
   }
 }, 50);
 
+interface BikeOnlineRacer {
+  id: string;
+  name: string;
+  bikeId: string;
+  distance: number;
+  x: number;
+  speedMph: number;
+  hijacks: number;
+  kos: number;
+  finishedAtSec: number | null;
+}
+
+interface BikeOnlineRoom {
+  code: string;
+  phase: 'lobby' | 'playing' | 'gameover';
+  difficulty: 'easy' | 'medium' | 'hard';
+  racers: Map<string, BikeOnlineRacer>;
+  spectators: Map<string, { id: string; name: string }>;
+  commentary: CommentaryLine[];
+  clients: Set<ClientSession>;
+  lastActivityMs: number;
+}
+
+const bikeRooms = new Map<string, BikeOnlineRoom>();
+
+function getOrCreateBikeRoom(code: string, difficulty: 'easy' | 'medium' | 'hard' = 'medium'): BikeOnlineRoom {
+  let room = bikeRooms.get(code);
+  if (!room) {
+    if (bikeRooms.size >= MAX_ROOMS) {
+      const firstKey = bikeRooms.keys().next().value;
+      if (firstKey) bikeRooms.delete(firstKey);
+    }
+    room = {
+      code,
+      phase: 'lobby',
+      difficulty,
+      racers: new Map(),
+      spectators: new Map(),
+      commentary: [],
+      clients: new Set(),
+      lastActivityMs: Date.now(),
+    };
+    bikeRooms.set(code, room);
+  }
+  room.lastActivityMs = Date.now();
+  return room;
+}
+
+function broadcastBikeRoom(room: BikeOnlineRoom): void {
+  const payload = JSON.stringify({
+    type: 'bike:state',
+    state: {
+      code: room.code,
+      phase: room.phase,
+      difficulty: room.difficulty,
+      racers: Array.from(room.racers.values()),
+      spectators: Array.from(room.spectators.values()),
+      commentary: room.commentary.slice(0, 14),
+    },
+  });
+  for (const client of room.clients) {
+    if (client.ws.readyState === WebSocket.OPEN) {
+      client.ws.send(payload);
+    }
+  }
+}
+
+function detachClientFromBikeRoom(session: ClientSession): void {
+  for (const [code, room] of bikeRooms.entries()) {
+    if (room.clients.has(session)) {
+      room.clients.delete(session);
+      room.racers.delete(session.id);
+      room.spectators.delete(session.id);
+      room.lastActivityMs = Date.now();
+      broadcastBikeRoom(room);
+      if (room.clients.size === 0) {
+        bikeRooms.delete(code);
+      }
+    }
+  }
+}
+
 async function startServer(): Promise<void> {
   const app = express();
   app.use(express.json({ limit: '16kb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, activeRooms: rooms.size });
+    res.json({ ok: true, activeRooms: rooms.size + bikeRooms.size });
   });
 
   app.post('/api/rooms', (req, res) => {
@@ -199,6 +286,17 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'Invalid room code format.' });
       return;
     }
+    const bikeRoom = bikeRooms.get(code);
+    if (bikeRoom) {
+      res.json({
+        code: bikeRoom.code,
+        gameId: 'throttle-jack',
+        phase: bikeRoom.phase,
+        playerCount: bikeRoom.racers.size,
+        spectatorCount: bikeRoom.spectators.size,
+      });
+      return;
+    }
     const room = rooms.get(code);
     if (!room) {
       res.status(404).json({ error: 'Room not found. Create a new room or verify the link.' });
@@ -206,6 +304,7 @@ async function startServer(): Promise<void> {
     }
     res.json({
       code: room.state.code,
+      gameId: 'tug-of-war',
       mode: room.state.mode,
       phase: room.state.phase,
       playerCount: room.state.players.length,
@@ -230,7 +329,7 @@ async function startServer(): Promise<void> {
     };
 
     ws.on('message', (raw) => {
-      let msg: ClientWsMessage;
+      let msg: ClientWsMessage | Record<string, unknown>;
       try {
         msg = JSON.parse(raw.toString()) as ClientWsMessage;
       } catch {
@@ -240,34 +339,152 @@ async function startServer(): Promise<void> {
 
       if (!msg || typeof msg.type !== 'string') return;
 
-      if (msg.type === 'room:join') {
-        const code = String(msg.roomCode || '').trim().toUpperCase();
+      // Throttle Jack online room & spectator channel
+      if (msg.type.startsWith('bike:')) {
+        const bMsg = msg as Record<string, unknown>;
+        if (bMsg.type === 'bike:join') {
+          const code = String(bMsg.roomCode || '').trim().toUpperCase();
+          if (!VALID_ROOM_CODE.test(code)) return;
+          detachClientFromRoom(session);
+          detachClientFromBikeRoom(session);
+
+          const rawDiff = bMsg.difficulty;
+          const diff: 'easy' | 'medium' | 'hard' =
+            rawDiff === 'easy' || rawDiff === 'hard' ? rawDiff : 'medium';
+          const bRoom = getOrCreateBikeRoom(code, diff);
+          const role = bMsg.role === 'spectator' || bRoom.racers.size >= 6 ? 'spectator' : 'player';
+          const safeName = sanitizeName(
+            String(bMsg.name || ''),
+            role === 'spectator' ? `Watcher ${bRoom.spectators.size + 1}` : `Outlaw ${bRoom.racers.size + 1}`
+          );
+          session.name = safeName;
+          session.role = role;
+          session.roomCode = code;
+          bRoom.clients.add(session);
+
+          if (role === 'spectator') {
+            bRoom.spectators.set(session.id, { id: session.id, name: safeName });
+            bRoom.commentary.unshift(createCommentaryLine('spectator_join', { player: safeName }));
+          } else {
+            bRoom.racers.set(session.id, {
+              id: session.id,
+              name: safeName,
+              bikeId: 'street-rat',
+              distance: 0,
+              x: 0,
+              speedMph: 0,
+              hijacks: 0,
+              kos: 0,
+              finishedAtSec: null,
+            });
+          }
+
+          ws.send(
+            JSON.stringify({
+              type: 'bike:joined',
+              clientId: session.id,
+              role,
+            })
+          );
+          broadcastBikeRoom(bRoom);
+          return;
+        }
+
+        if (!session.roomCode) return;
+        const bRoom = bikeRooms.get(session.roomCode);
+        if (!bRoom) return;
+        bRoom.lastActivityMs = Date.now();
+
+        if (bMsg.type === 'bike:start') {
+          bRoom.phase = 'playing';
+          bRoom.commentary.unshift(createCommentaryLine('bike_start'));
+          broadcastBikeRoom(bRoom);
+        } else if (bMsg.type === 'bike:telemetry' && session.role === 'player') {
+          const racer = bRoom.racers.get(session.id);
+          if (racer) {
+            racer.distance = Math.max(0, Math.min(4000, Number(bMsg.distance) || 0));
+            racer.x = Math.max(-1, Math.min(1, Number(bMsg.x) || 0));
+            racer.speedMph = Math.max(0, Math.min(260, Number(bMsg.speedMph) || 0));
+            racer.hijacks = Math.max(0, Math.min(99, Number(bMsg.hijacks) || 0));
+            racer.kos = Math.max(0, Math.min(99, Number(bMsg.kos) || 0));
+            const bikeStr = String(bMsg.bikeId || 'street-rat');
+            if (['street-rat', 'iron-hog', 'viper-gt', 'apex-phantom'].includes(bikeStr)) {
+              racer.bikeId = bikeStr;
+            }
+            if (typeof bMsg.finishedAtSec === 'number') {
+              racer.finishedAtSec = bMsg.finishedAtSec;
+            }
+            broadcastBikeRoom(bRoom);
+          }
+        } else if (bMsg.type === 'bike:event') {
+          const evType = String(bMsg.event || '');
+          const detail = sanitizeName(String(bMsg.detail || ''), '');
+          if (evType === 'hijack') {
+            bRoom.commentary.unshift(createCommentaryLine('bike_hijack', { player: session.name, cheer: detail || 'a superbike' }));
+          } else if (evType === 'ko') {
+            bRoom.commentary.unshift(createCommentaryLine('bike_ko', { player: session.name }));
+          } else if (evType === 'crash') {
+            bRoom.commentary.unshift(createCommentaryLine('bike_crash', { player: session.name }));
+          } else if (evType === 'finish') {
+            bRoom.commentary.unshift(createCommentaryLine('bike_victory', { player: session.name }));
+          }
+          if (bRoom.commentary.length > 16) bRoom.commentary.length = 16;
+          broadcastBikeRoom(bRoom);
+        } else if (bMsg.type === 'bike:cheer') {
+          const cheerObj = SPECTATOR_CHEERS.find((c) => c.id === String(bMsg.cheerId || ''));
+          if (cheerObj) {
+            bRoom.commentary.unshift(
+              createCommentaryLine('spectator_cheer', { player: session.name, cheer: cheerObj.label })
+            );
+            if (bRoom.commentary.length > 16) bRoom.commentary.length = 16;
+            broadcastBikeRoom(bRoom);
+          }
+        }
+        return;
+      }
+
+      const tugMsg = msg as ClientWsMessage;
+
+      if (tugMsg.type === 'room:join') {
+        const code = String(tugMsg.roomCode || '').trim().toUpperCase();
         if (!VALID_ROOM_CODE.test(code)) {
           sendJson(ws, { type: 'room:error', message: 'Room code must be 4–12 letters or digits.' });
           return;
         }
         detachClientFromRoom(session);
+        detachClientFromBikeRoom(session);
 
-        const mode: RoomMode = msg.mode === 'solo' ? 'solo' : 'online';
+        const mode: RoomMode = tugMsg.mode === 'solo' ? 'solo' : 'online';
         const diff: CpuDifficulty =
-          msg.difficulty === 'chill' || msg.difficulty === 'turbo' || msg.difficulty === 'demon'
-            ? msg.difficulty
+          tugMsg.difficulty === 'chill' || tugMsg.difficulty === 'turbo' || tugMsg.difficulty === 'demon'
+            ? tugMsg.difficulty
             : 'turbo';
 
         const room = createOrGetRoom(code, mode, diff);
+        if (room.state.phase === 'lobby') {
+          if (tugMsg.challengeType === 'typing' || tugMsg.challengeType === 'math') {
+            room.state.challengeType = tugMsg.challengeType;
+          }
+          if (
+            tugMsg.challengeDifficulty === 'easy' ||
+            tugMsg.challengeDifficulty === 'medium' ||
+            tugMsg.challengeDifficulty === 'hard'
+          ) {
+            room.state.challengeDifficulty = tugMsg.challengeDifficulty;
+          }
+        }
         const safeName = sanitizeName(
-          String(msg.name || ''),
-          msg.role === 'spectator'
+          String(tugMsg.name || ''),
+          tugMsg.role === 'spectator'
             ? `Watcher ${room.state.spectators.length + 1}`
             : `Player ${room.state.players.length + 1}`
         );
         session.name = safeName;
 
-        let assignedRole: 'player' | 'spectator' = msg.role === 'spectator' ? 'spectator' : 'player';
+        let assignedRole: 'player' | 'spectator' = tugMsg.role === 'spectator' ? 'spectator' : 'player';
 
         if (assignedRole === 'player') {
           if (room.state.phase !== 'lobby' || room.state.players.length >= 6) {
-            // Auto-join as spectator if match is active or full
             assignedRole = 'spectator';
           } else {
             const added = addPlayerToRoom(room.state, session.id, safeName);
@@ -303,7 +520,7 @@ async function startServer(): Promise<void> {
       if (!room) return;
       room.lastActivityMs = Date.now();
 
-      switch (msg.type) {
+      switch (tugMsg.type) {
         case 'room:switch_team': {
           if (session.role === 'player' && switchPlayerTeam(room.state, session.id)) {
             broadcastRoomState(room);
@@ -312,14 +529,24 @@ async function startServer(): Promise<void> {
         }
         case 'room:set_config': {
           if (room.state.phase !== 'lobby') break;
-          if (msg.mode === 'solo' || msg.mode === 'online') {
-            room.state.mode = msg.mode;
+          if (tugMsg.mode === 'solo' || tugMsg.mode === 'online') {
+            room.state.mode = tugMsg.mode;
           }
-          if (msg.difficulty === 'chill' || msg.difficulty === 'turbo' || msg.difficulty === 'demon') {
-            room.state.difficulty = msg.difficulty;
+          if (tugMsg.difficulty === 'chill' || tugMsg.difficulty === 'turbo' || tugMsg.difficulty === 'demon') {
+            room.state.difficulty = tugMsg.difficulty;
+          }
+          if (tugMsg.challengeType === 'typing' || tugMsg.challengeType === 'math') {
+            room.state.challengeType = tugMsg.challengeType;
+          }
+          if (
+            tugMsg.challengeDifficulty === 'easy' ||
+            tugMsg.challengeDifficulty === 'medium' ||
+            tugMsg.challengeDifficulty === 'hard'
+          ) {
+            room.state.challengeDifficulty = tugMsg.challengeDifficulty;
           }
           if (room.state.mode === 'solo') {
-            const desiredBots = typeof msg.botCount === 'number' ? msg.botCount : 1;
+            const desiredBots = typeof tugMsg.botCount === 'number' ? tugMsg.botCount : 1;
             ensureSoloBots(room.state, desiredBots);
           }
           broadcastRoomState(room);
@@ -327,7 +554,7 @@ async function startServer(): Promise<void> {
         }
         case 'room:add_bot': {
           if (room.state.phase !== 'lobby') break;
-          const team: TeamId | undefined = msg.team === 'red' || msg.team === 'blue' ? msg.team : undefined;
+          const team: TeamId | undefined = tugMsg.team === 'red' || tugMsg.team === 'blue' ? tugMsg.team : undefined;
           const botIndex = room.state.players.filter((p) => p.isBot).length + 1;
           const res = addPlayerToRoom(room.state, `bot-${Date.now()}-${botIndex}`, `CPU Bot ${botIndex}`, {
             isBot: true,
@@ -342,8 +569,8 @@ async function startServer(): Promise<void> {
         }
         case 'room:remove_bot': {
           if (room.state.phase !== 'lobby') break;
-          if (msg.botId) {
-            room.state.players = room.state.players.filter((p) => !(p.isBot && p.id === msg.botId));
+          if (tugMsg.botId) {
+            room.state.players = room.state.players.filter((p) => !(p.isBot && p.id === tugMsg.botId));
           } else {
             const idx = [...room.state.players].reverse().findIndex((p) => p.isBot);
             if (idx !== -1) {
@@ -365,8 +592,8 @@ async function startServer(): Promise<void> {
           break;
         }
         case 'game:keystroke': {
-          if (session.role !== 'player' || typeof msg.key !== 'string') break;
-          const outcome = processKeystroke(room.state, session.id, msg.key, Date.now());
+          if (session.role !== 'player' || typeof tugMsg.key !== 'string') break;
+          const outcome = processKeystroke(room.state, session.id, tugMsg.key, Date.now());
           if (outcome) {
             sendJson(ws, { type: 'game:feedback', playerId: session.id, outcome });
             broadcastRoomState(room);
@@ -397,8 +624,8 @@ async function startServer(): Promise<void> {
           break;
         }
         case 'spectator:cheer': {
-          if (typeof msg.cheerId === 'string') {
-            const ok = triggerSpectatorCheer(room.state, session.name, msg.cheerId);
+          if (typeof tugMsg.cheerId === 'string') {
+            const ok = triggerSpectatorCheer(room.state, session.name, tugMsg.cheerId);
             if (ok) broadcastRoomState(room);
           }
           break;
@@ -408,6 +635,7 @@ async function startServer(): Promise<void> {
 
     ws.on('close', () => {
       detachClientFromRoom(session);
+      detachClientFromBikeRoom(session);
     });
   });
 

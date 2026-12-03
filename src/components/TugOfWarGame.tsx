@@ -400,26 +400,36 @@ export const TugOfWarGame: React.FC<TugOfWarGameProps> = ({
             />
 
             <div className="flex flex-wrap items-center justify-between gap-4">
-              {/* Active Word Header */}
-              <div className="flex items-center gap-2.5 text-xs font-bold uppercase tracking-wider">
+              {/* Active Word / Math Header */}
+              <div className="flex flex-wrap items-center gap-2.5 text-xs font-bold uppercase tracking-wider">
                 <span className={me.team === 'red' ? 'text-red-400' : 'text-cyan-400'}>
                   {TEAM_METADATA[me.team].name}
+                </span>
+                <span aria-hidden="true" className="text-stone-500">·</span>
+                <span className="text-amber-200/90">
+                  {roomState.challengeType === 'math' ? 'Math Blitz' : 'Fast Typing'} ({roomState.challengeDifficulty})
                 </span>
                 <span aria-hidden="true" className="text-stone-500">·</span>
                 {me.currentWord.isPower ? (
                   <span className="inline-flex items-center gap-1 text-amber-300">
                     <Zap className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
-                    Golden Power Word · 2x Pull Force
+                    {roomState.challengeType === 'math' ? 'Golden Power Equation · 2x Pull' : 'Golden Power Word · 2x Pull Force'}
                   </span>
                 ) : (
-                  <span className="text-[#D6B8A3]">Type the word below to heave the rope</span>
+                  <span className="text-[#D6B8A3]">
+                    {roomState.challengeType === 'math'
+                      ? 'Type the answer digits to heave the rope'
+                      : 'Type the word below to heave the rope'}
+                  </span>
                 )}
               </div>
 
               {/* Live Player Metrics */}
               <div className="flex items-center gap-5 text-xs sm:text-sm font-vf-mono tabular-nums">
                 <div>
-                  <span className="text-[#D6B8A3] mr-1.5">WPM</span>
+                  <span className="text-[#D6B8A3] mr-1.5">
+                    {roomState.challengeType === 'math' ? 'SOLVES/M' : 'WPM'}
+                  </span>
                   <span data-testid="player-wpm" className="font-bold text-amber-300">{me.wpm}</span>
                 </div>
                 <div>
@@ -433,54 +443,115 @@ export const TugOfWarGame: React.FC<TugOfWarGameProps> = ({
               </div>
             </div>
 
-            {/* Active Word Display + Next Words */}
+            {/* Active Word / Equation Display + Next Queue */}
             <div className="mt-5 flex flex-col md:flex-row md:items-center md:justify-between gap-5">
-              <div
-                key={wordShakeSeq}
-                data-testid="active-word-prompt"
-                className={`font-vf-mono text-3xl sm:text-5xl font-bold tracking-[0.06em] select-none ${
-                  wordShakeSeq > 0 ? 'animate-vf-shake-word' : ''
-                }`}
-              >
-                {me.currentWord.text.split('').map((ch, idx) => {
-                  const isTyped = idx < me.typedIndex;
-                  const isCurrent = idx === me.typedIndex;
-                  return (
-                    <span
-                      key={`${idx}-${ch}`}
-                      className={
-                        isTyped
-                          ? me.currentWord.isPower
-                            ? 'text-amber-300'
-                            : 'text-emerald-400'
-                          : isCurrent
-                            ? 'text-stone-950 bg-amber-300 rounded px-1 -mx-0.5'
-                            : 'text-amber-50/90'
-                      }
-                    >
-                      {ch}
-                    </span>
-                  );
-                })}
-              </div>
+              {roomState.challengeType === 'math' && me.currentWord.display ? (
+                <div
+                  key={wordShakeSeq}
+                  data-testid="active-word-prompt"
+                  data-answer={me.currentWord.text}
+                  className={`flex flex-wrap items-center gap-4 font-vf-mono select-none ${
+                    wordShakeSeq > 0 ? 'animate-vf-shake-word' : ''
+                  }`}
+                >
+                  <span className="text-3xl sm:text-5xl font-bold text-amber-50 tracking-tight">
+                    {me.currentWord.display}
+                  </span>
+                  <div className="inline-flex items-center gap-1.5 rounded-xl bg-[#160F0C] border-2 border-amber-400/70 px-4 py-1.5 text-3xl sm:text-4xl font-bold min-w-[110px]">
+                    {me.currentWord.text.split('').map((digit, idx) => {
+                      const isTyped = idx < me.typedIndex;
+                      const isCurrent = idx === me.typedIndex;
+                      return (
+                        <span
+                          key={`${idx}-${digit}`}
+                          className={
+                            isTyped
+                              ? 'text-emerald-400'
+                              : isCurrent
+                                ? 'text-amber-300 underline decoration-2 underline-offset-4'
+                                : 'text-stone-600'
+                          }
+                        >
+                          {isTyped ? digit : '?'}
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <div
+                  key={wordShakeSeq}
+                  data-testid="active-word-prompt"
+                  className={`font-vf-mono text-3xl sm:text-5xl font-bold tracking-[0.06em] select-none ${
+                    wordShakeSeq > 0 ? 'animate-vf-shake-word' : ''
+                  }`}
+                >
+                  {me.currentWord.text.split('').map((ch, idx) => {
+                    const isTyped = idx < me.typedIndex;
+                    const isCurrent = idx === me.typedIndex;
+                    return (
+                      <span
+                        key={`${idx}-${ch}`}
+                        className={
+                          isTyped
+                            ? me.currentWord.isPower
+                              ? 'text-amber-300'
+                              : 'text-emerald-400'
+                            : isCurrent
+                              ? 'text-stone-950 bg-amber-300 rounded px-1 -mx-0.5'
+                              : 'text-amber-50/90'
+                        }
+                      >
+                        {ch}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
 
-              {/* Next 2 Upcoming Words */}
-              <div className="flex items-center gap-3 text-sm font-vf-mono">
+              {/* Next 2 Upcoming Words / Equations */}
+              <div className="flex flex-wrap items-center gap-2.5 text-sm font-vf-mono">
                 <span className="text-xs uppercase text-[#D6B8A3]">Next:</span>
                 {me.upcomingWords.slice(0, 2).map((w, idx) => (
                   <span
-                    key={`${w.text}-${idx}`}
+                    key={`${w.display ?? w.text}-${idx}`}
                     className={`px-2.5 py-1 rounded-md border ${
                       w.isPower
                         ? 'bg-amber-500/15 border-amber-400/50 text-amber-300'
                         : 'bg-[#1A110D] border-amber-500/15 text-[#D6B8A3]'
                     }`}
                   >
-                    {w.text}
+                    {w.display ? w.display.replace(' =', '') : w.text}
                   </span>
                 ))}
               </div>
             </div>
+
+            {/* Compact Clickable Digit Keypad in Math Mode (for mouse & touch players!) */}
+            {roomState.challengeType === 'math' && (
+              <div className="mt-4 pt-3.5 border-t border-amber-500/15 flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] uppercase tracking-wider text-[#D6B8A3] mr-2">
+                  Quick Digits:
+                </span>
+                {['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
+                  <button
+                    key={digit}
+                    type="button"
+                    tabIndex={-1}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      e.currentTarget.blur();
+                      if (roomState.phase === 'playing') {
+                        sendKeystroke(digit);
+                      }
+                    }}
+                    className="w-10 h-10 rounded-lg bg-[#160F0C] hover:bg-amber-400 hover:text-stone-950 border border-amber-500/30 font-vf-mono text-base font-bold text-amber-100 transition-colors cursor-pointer"
+                  >
+                    {digit}
+                  </button>
+                ))}
+              </div>
+            )}
           </section>
         ) : (
           /* Spectator Broadcast Booth: Hype Cheers + Commentary History + Live WPM Board */

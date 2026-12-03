@@ -3,16 +3,24 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   Bot,
+  Calculator,
   Check,
   Copy,
   Eye,
+  Keyboard,
   Play,
   Share2,
   Trash2,
   Users,
 } from 'lucide-react';
 import { GENERATED_ASSETS, soundEngine, TEAM_METADATA, TugAthleteCharacter } from '../central';
-import type { CpuDifficulty, RoomMode, TugRoomState } from '../game/types';
+import type {
+  CpuDifficulty,
+  RoomMode,
+  TugChallengeDifficulty,
+  TugChallengeType,
+  TugRoomState,
+} from '../game/types';
 import { buildShareUrl } from '../hooks/useMultiplayerRoom';
 
 export interface TugOfWarLobbyProps {
@@ -22,7 +30,13 @@ export interface TugOfWarLobbyProps {
   playerName: string;
   onChangeName: (name: string) => void;
   onCommitName: (name: string) => void;
-  onSetConfig: (cfg: { difficulty?: CpuDifficulty; mode?: RoomMode; botCount?: number }) => void;
+  onSetConfig: (cfg: {
+    difficulty?: CpuDifficulty;
+    mode?: RoomMode;
+    botCount?: number;
+    challengeType?: TugChallengeType;
+    challengeDifficulty?: TugChallengeDifficulty;
+  }) => void;
   onSwitchTeam: () => void;
   onAddBot: (team?: 'red' | 'blue') => void;
   onRemoveBot: (botId?: string) => void;
@@ -339,6 +353,75 @@ export const TugOfWarLobby: React.FC<TugOfWarLobbyProps> = ({
                   )}
                 </div>
               </section>
+            </div>
+
+            {/* Challenge Type (Typing vs Math Blitz) & Difficulty Levels */}
+            <div className="rounded-xl bg-[#221712] border border-amber-500/25 p-4 flex flex-wrap items-center justify-between gap-4">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                  Challenge:
+                </span>
+                <div className="flex items-center gap-1 bg-[#1A110D] p-1 rounded-lg border border-amber-500/20">
+                  <button
+                    type="button"
+                    disabled={assignedRole !== 'player'}
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      onSetConfig({ challengeType: 'typing' });
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      room.challengeType === 'typing'
+                        ? 'bg-amber-400 text-stone-950'
+                        : 'text-[#D6B8A3] hover:text-amber-100'
+                    }`}
+                  >
+                    <Keyboard className="w-3.5 h-3.5" aria-hidden="true" />
+                    Fast Typing
+                  </button>
+                  <button
+                    type="button"
+                    disabled={assignedRole !== 'player'}
+                    onClick={() => {
+                      soundEngine.playUiClick();
+                      onSetConfig({ challengeType: 'math' });
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      room.challengeType === 'math'
+                        ? 'bg-amber-400 text-stone-950'
+                        : 'text-[#D6B8A3] hover:text-amber-100'
+                    }`}
+                  >
+                    <Calculator className="w-3.5 h-3.5" aria-hidden="true" />
+                    Math Blitz
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                  Difficulty:
+                </span>
+                <div className="flex items-center gap-1 bg-[#1A110D] p-1 rounded-lg border border-amber-500/20">
+                  {(['easy', 'medium', 'hard'] as const).map((lvl) => (
+                    <button
+                      key={lvl}
+                      type="button"
+                      disabled={assignedRole !== 'player'}
+                      onClick={() => {
+                        soundEngine.playUiClick();
+                        onSetConfig({ challengeDifficulty: lvl });
+                      }}
+                      className={`px-3 py-1.5 rounded-md text-xs font-bold capitalize transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        room.challengeDifficulty === lvl
+                          ? 'bg-amber-400 text-stone-950'
+                          : 'text-[#D6B8A3] hover:text-amber-100'
+                      }`}
+                    >
+                      {lvl}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
 
             {/* Team Switch + CPU Difficulty Controls */}

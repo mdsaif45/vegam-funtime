@@ -1,0 +1,647 @@
+export type BikeTierId = 'street-rat' | 'iron-hog' | 'viper-gt' | 'apex-phantom';
+export type BikeArchetype = 'brawler' | 'speedster' | 'blocker';
+export type BikeDifficulty = 'easy' | 'medium' | 'hard';
+export type BikeMoveState =
+  | 'cruising'
+  | 'attackLeft'
+  | 'attackRight'
+  | 'windup'
+  | 'hijackLeap'
+  | 'staggered'
+  | 'wrecked'
+  | 'nitro';
+
+export interface BikeSpec {
+  id: BikeTierId;
+  name: string;
+  tier: number;
+  topSpeedMph: number;
+  accel: number;
+  handling: number;
+  maxArmor: number;
+  weaponName: string;
+  attackDamage: number;
+  color: string;
+  accent: string;
+}
+
+export const BIKE_TIERS: Record<BikeTierId, BikeSpec> = {
+  'street-rat': {
+    id: 'street-rat',
+    name: 'Street Rat 250',
+    tier: 1,
+    topSpeedMph: 142,
+    accel: 62,
+    handling: 2.35,
+    maxArmor: 100,
+    weaponName: 'Spiked Knuckles',
+    attackDamage: 24,
+    color: '#94A3B8',
+    accent: '#F59E0B',
+  },
+  'iron-hog': {
+    id: 'iron-hog',
+    name: 'Iron Hog 750',
+    tier: 2,
+    topSpeedMph: 158,
+    accel: 68,
+    handling: 2.15,
+    maxArmor: 135,
+    weaponName: 'Steel Bat',
+    attackDamage: 32,
+    color: '#F97316',
+    accent: '#FDE047',
+  },
+  'viper-gt': {
+    id: 'viper-gt',
+    name: 'Viper GT-R',
+    tier: 3,
+    topSpeedMph: 176,
+    accel: 78,
+    handling: 2.55,
+    maxArmor: 120,
+    weaponName: 'Razor Chain',
+    attackDamage: 38,
+    color: '#84CC16',
+    accent: '#D9F99D',
+  },
+  'apex-phantom': {
+    id: 'apex-phantom',
+    name: 'Apex Phantom X',
+    tier: 4,
+    topSpeedMph: 194,
+    accel: 86,
+    handling: 2.75,
+    maxArmor: 145,
+    weaponName: 'Shock Baton',
+    attackDamage: 46,
+    color: '#38BDF8',
+    accent: '#FACC15',
+  },
+};
+
+export interface BikeRacer {
+  id: string;
+  name: string;
+  isPlayer: boolean;
+  archetype?: BikeArchetype;
+  bikeId: BikeTierId;
+  x: number; // -0.92 .. +0.92 road lateral position
+  vx: number;
+  distance: number; // meters along track (0 .. finishDistance)
+  speedMph: number;
+  armor: number;
+  maxArmor: number;
+  nitro: number; // 0 .. 100
+  state: BikeMoveState;
+  stateTimer: number;
+  attackCooldown: number;
+  windupTimer: number;
+  windupSide: 'left' | 'right';
+  hitFlashTimer: number;
+  hijackTargetId?: string;
+  finishedAtSec: number | null;
+  kos: number;
+  hijacks: number;
+}
+
+export interface HighwayHazard {
+  id: string;
+  kind: 'sedan' | 'truck' | 'boost';
+  x: number;
+  distance: number;
+  speedMph: number;
+  width: number;
+  lengthMeters: number;
+  color: string;
+  triggered: boolean;
+}
+
+export interface BikeInput {
+  accelerate: boolean;
+  brake: boolean;
+  left: boolean;
+  right: boolean;
+  nitro: boolean;
+  strikeLeft: boolean;
+  strikeRight: boolean;
+  strikeAuto: boolean;
+  hijack: boolean;
+}
+
+export interface BikeEventFeedback {
+  type: 'hit' | 'ko' | 'hijack' | 'crash' | 'boost' | 'hurt' | 'finish';
+  actorName: string;
+  detail?: string;
+}
+
+export interface BikeRaceState {
+  phase: 'title' | 'playing' | 'paused' | 'gameover';
+  difficulty: BikeDifficulty;
+  finishDistance: number;
+  elapsedSec: number;
+  hitstopTimer: number;
+  shakeTrauma: number;
+  player: BikeRacer;
+  rivals: BikeRacer[];
+  hazards: HighwayHazard[];
+  hijackCandidateId: string | null;
+  placement: number;
+  events: BikeEventFeedback[];
+}
+
+export const RACE_FINISH_METERS = 3000;
+const HIJACK_MAX_DIST_METERS = 16;
+const HIJACK_MAX_LATERAL = 0.44;
+const COMBAT_MAX_DIST_METERS = 14;
+const COMBAT_MAX_LATERAL = 0.42;
+
+export function createInitialBikeRace(
+  playerName = 'Outlaw-1',
+  difficulty: BikeDifficulty = 'medium',
+  rng: () => number = Math.random
+): BikeRaceState {
+  const starter = BIKE_TIERS['street-rat'];
+  const player: BikeRacer = {
+    id: 'player',
+    name: playerName,
+    isPlayer: true,
+    bikeId: 'street-rat',
+    x: 0,
+    vx: 0,
+    distance: 0,
+    speedMph: 78,
+    armor: starter.maxArmor,
+    maxArmor: starter.maxArmor,
+    nitro: 55,
+    state: 'cruising',
+    stateTimer: 0,
+    attackCooldown: 0,
+    windupTimer: 0,
+    windupSide: 'right',
+    hitFlashTimer: 0,
+    finishedAtSec: null,
+    kos: 0,
+    hijacks: 0,
+  };
+
+  const rivalDefs: Array<{
+    id: string;
+    name: string;
+    archetype: BikeArchetype;
+    bikeId: BikeTierId;
+    x: number;
+    distance: number;
+  }> = [
+    { id: 'r1', name: 'Crank', archetype: 'brawler', bikeId: 'iron-hog', x: -0.42, distance: 45 },
+    { id: 'r2', name: 'Vex', archetype: 'speedster', bikeId: 'viper-gt', x: 0.46, distance: 120 },
+    { id: 'r3', name: 'Warden', archetype: 'blocker', bikeId: 'iron-hog', x: -0.15, distance: 210 },
+    { id: 'r4', name: 'Razor', archetype: 'speedster', bikeId: 'viper-gt', x: 0.32, distance: 310 },
+    { id: 'r5', name: 'Apex Boss', archetype: 'brawler', bikeId: 'apex-phantom', x: 0, distance: 430 },
+  ];
+
+  const rivals: BikeRacer[] = rivalDefs.map((def) => {
+    const spec = BIKE_TIERS[def.bikeId];
+    return {
+      id: def.id,
+      name: def.name,
+      isPlayer: false,
+      archetype: def.archetype,
+      bikeId: def.bikeId,
+      x: def.x,
+      vx: 0,
+      distance: def.distance,
+      speedMph: spec.topSpeedMph * 0.65,
+      armor: spec.maxArmor,
+      maxArmor: spec.maxArmor,
+      nitro: 40,
+      state: 'cruising',
+      stateTimer: 0,
+      attackCooldown: 0,
+      windupTimer: 0,
+      windupSide: 'left',
+      hitFlashTimer: 0,
+      finishedAtSec: null,
+      kos: 0,
+      hijacks: 0,
+    };
+  });
+
+  // Deterministic highway traffic + turbo boost pads along the 3,000m canyon highway
+  const hazards: HighwayHazard[] = [];
+  const lanes = [-0.66, -0.22, 0.22, 0.66];
+  const carColors = ['#64748B', '#475569', '#B91C1C', '#1D4ED8', '#D97706'];
+  let d = 190;
+  let idx = 0;
+  while (d < RACE_FINISH_METERS - 120) {
+    const lane = lanes[Math.floor(rng() * lanes.length) % lanes.length];
+    const isBoost = idx % 3 === 0;
+    if (isBoost) {
+      hazards.push({
+        id: `hz-${idx}`,
+        kind: 'boost',
+        x: lane,
+        distance: d,
+        speedMph: 0,
+        width: 0.28,
+        lengthMeters: 16,
+        color: '#84CC16',
+        triggered: false,
+      });
+    } else {
+      const isTruck = idx % 5 === 0;
+      hazards.push({
+        id: `hz-${idx}`,
+        kind: isTruck ? 'truck' : 'sedan',
+        x: lane,
+        distance: d,
+        speedMph: isTruck ? 48 : 62,
+        width: isTruck ? 0.3 : 0.24,
+        lengthMeters: isTruck ? 18 : 11,
+        color: carColors[idx % carColors.length],
+        triggered: false,
+      });
+    }
+    d += 85 + Math.floor(rng() * 60);
+    idx += 1;
+  }
+
+  return {
+    phase: 'title',
+    difficulty,
+    finishDistance: RACE_FINISH_METERS,
+    elapsedSec: 0,
+    hitstopTimer: 0,
+    shakeTrauma: 0,
+    player,
+    rivals,
+    hazards,
+    hijackCandidateId: null,
+    placement: 6,
+    events: [],
+  };
+}
+
+export function canHijackRival(player: BikeRacer, rival: BikeRacer): boolean {
+  if (rival.state === 'wrecked' || player.state === 'wrecked' || player.state === 'hijackLeap') {
+    return false;
+  }
+  const distDelta = Math.abs(rival.distance - player.distance);
+  const latDelta = Math.abs(rival.x - player.x);
+  if (distDelta > HIJACK_MAX_DIST_METERS || latDelta > HIJACK_MAX_LATERAL) {
+    return false;
+  }
+  // Signature Jacked mechanic: rival can be hijacked when weakened (<= 55% armor) OR staggered!
+  const weakened = rival.armor <= rival.maxArmor * 0.55 || rival.state === 'staggered';
+  return weakened;
+}
+
+export function findHijackCandidate(player: BikeRacer, rivals: BikeRacer[]): BikeRacer | null {
+  let best: BikeRacer | null = null;
+  let bestDist = Infinity;
+  for (const r of rivals) {
+    if (!canHijackRival(player, r)) continue;
+    const d = Math.hypot((r.distance - player.distance) * 0.1, r.x - player.x);
+    if (d < bestDist) {
+      bestDist = d;
+      best = r;
+    }
+  }
+  return best;
+}
+
+export function performBikeHijack(state: BikeRaceState): BikeRacer | null {
+  const target = findHijackCandidate(state.player, state.rivals);
+  if (!target) return null;
+
+  const stolenBikeId = target.bikeId;
+  const oldPlayerBike = state.player.bikeId;
+  const stolenSpec = BIKE_TIERS[stolenBikeId];
+  const oldSpec = BIKE_TIERS[oldPlayerBike];
+
+  // Player leaps onto the rival's bike, gains armor + nitro surge!
+  state.player.bikeId = stolenBikeId;
+  state.player.maxArmor = stolenSpec.maxArmor;
+  state.player.armor = stolenSpec.maxArmor;
+  state.player.nitro = Math.min(100, state.player.nitro + 45);
+  state.player.x = target.x;
+  state.player.distance = Math.max(state.player.distance, target.distance + 4);
+  state.player.speedMph = Math.max(state.player.speedMph + 26, stolenSpec.topSpeedMph * 0.94);
+  state.player.state = 'hijackLeap';
+  state.player.stateTimer = 0.45;
+  state.player.hijacks += 1;
+
+  // Rival is kicked off into the canyon dust and respawns behind on the older/slower bike
+  target.bikeId = oldPlayerBike;
+  target.maxArmor = oldSpec.maxArmor;
+  target.armor = oldSpec.maxArmor;
+  target.state = 'wrecked';
+  target.stateTimer = 1.65;
+  target.speedMph = Math.max(35, target.speedMph * 0.35);
+  target.x = clamp(target.x + (target.x >= 0 ? 0.35 : -0.35), -0.9, 0.9);
+  target.hitFlashTimer = 0.18;
+
+  state.hitstopTimer = 0.065;
+  state.shakeTrauma = Math.min(1, state.shakeTrauma + 0.72);
+  state.events.push({
+    type: 'hijack',
+    actorName: state.player.name,
+    detail: stolenSpec.name,
+  });
+  return target;
+}
+
+export function performPlayerStrike(
+  state: BikeRaceState,
+  side: 'left' | 'right' | 'auto'
+): BikeRacer | null {
+  const player = state.player;
+  if (player.attackCooldown > 0 || player.state === 'wrecked' || player.state === 'hijackLeap') {
+    return null;
+  }
+
+  let resolvedSide: 'left' | 'right' = side === 'auto' ? 'right' : side;
+  let target: BikeRacer | null = null;
+  let closestScore = Infinity;
+
+  for (const r of state.rivals) {
+    if (r.state === 'wrecked') continue;
+    const distDelta = Math.abs(r.distance - player.distance);
+    const dx = r.x - player.x;
+    if (distDelta > COMBAT_MAX_DIST_METERS || Math.abs(dx) > COMBAT_MAX_LATERAL) continue;
+
+    if (side === 'left' && dx > 0.08) continue;
+    if (side === 'right' && dx < -0.08) continue;
+
+    const score = distDelta + Math.abs(dx) * 15;
+    if (score < closestScore) {
+      closestScore = score;
+      target = r;
+      if (side === 'auto') {
+        resolvedSide = dx < 0 ? 'left' : 'right';
+      }
+    }
+  }
+
+  player.attackCooldown = 0.34;
+  player.state = resolvedSide === 'left' ? 'attackLeft' : 'attackRight';
+  player.stateTimer = 0.24;
+
+  if (!target) {
+    return null;
+  }
+
+  const spec = BIKE_TIERS[player.bikeId];
+  const dmg = spec.attackDamage;
+  target.armor = Math.max(0, target.armor - dmg);
+  target.hitFlashTimer = 0.12;
+  target.vx += (target.x >= player.x ? 1 : -1) * 1.15;
+  target.speedMph = Math.max(48, target.speedMph - 12);
+
+  state.hitstopTimer = 0.04;
+  state.shakeTrauma = Math.min(1, state.shakeTrauma + 0.36);
+
+  if (target.armor <= 0) {
+    target.state = 'wrecked';
+    target.stateTimer = 1.6;
+    target.speedMph = 32;
+    target.armor = target.maxArmor;
+    player.kos += 1;
+    player.nitro = Math.min(100, player.nitro + 30);
+    state.events.push({
+      type: 'ko',
+      actorName: player.name,
+      detail: target.name,
+    });
+  } else {
+    target.state = 'staggered';
+    target.stateTimer = 0.9;
+    player.nitro = Math.min(100, player.nitro + 12);
+    state.events.push({
+      type: 'hit',
+      actorName: player.name,
+      detail: target.name,
+    });
+  }
+
+  return target;
+}
+
+export function stepBikeRace(
+  state: BikeRaceState,
+  input: BikeInput,
+  rawDtSec: number
+): void {
+  state.events = [];
+  if (state.phase !== 'playing') return;
+
+  const dt = Math.min(Math.max(rawDtSec, 0), 0.05);
+  state.shakeTrauma = Math.max(0, state.shakeTrauma - dt * 2.5);
+
+  if (state.hitstopTimer > 0) {
+    state.hitstopTimer = Math.max(0, state.hitstopTimer - dt);
+    return;
+  }
+
+  state.elapsedSec += dt;
+  const player = state.player;
+  const pSpec = BIKE_TIERS[player.bikeId];
+
+  // Decrement player timers
+  player.attackCooldown = Math.max(0, player.attackCooldown - dt);
+  player.hitFlashTimer = Math.max(0, player.hitFlashTimer - dt);
+  if (player.stateTimer > 0) {
+    player.stateTimer = Math.max(0, player.stateTimer - dt);
+    if (player.stateTimer === 0 && player.state !== 'cruising') {
+      player.state = 'cruising';
+    }
+  }
+
+  // Handle one-shot combat & hijack actions
+  if (input.hijack) {
+    performBikeHijack(state);
+  } else if (input.strikeLeft) {
+    performPlayerStrike(state, 'left');
+  } else if (input.strikeRight) {
+    performPlayerStrike(state, 'right');
+  } else if (input.strikeAuto) {
+    performPlayerStrike(state, 'auto');
+  }
+
+  // Player longitudinal throttle / nitro / auto-cruise
+  const usingNitro = input.nitro && player.nitro > 4 && player.state !== 'wrecked';
+  const maxSpd = pSpec.topSpeedMph + (usingNitro ? 38 : 0);
+
+  if (player.state === 'wrecked') {
+    player.speedMph = Math.max(42, player.speedMph - 75 * dt);
+  } else if (input.brake) {
+    player.speedMph = Math.max(58, player.speedMph - 110 * dt);
+  } else {
+    // Auto-cruise at comfortable pace even without holding W so game survives opening seconds smoothly!
+    const targetCruise = input.accelerate || usingNitro ? maxSpd : pSpec.topSpeedMph * 0.78;
+    const accelRate = usingNitro ? pSpec.accel * 1.9 : pSpec.accel;
+    if (player.speedMph < targetCruise) {
+      player.speedMph = Math.min(targetCruise, player.speedMph + accelRate * dt);
+    } else {
+      player.speedMph = Math.max(targetCruise, player.speedMph - 42 * dt);
+    }
+  }
+
+  if (usingNitro) {
+    player.nitro = Math.max(0, player.nitro - 28 * dt);
+    if (player.state === 'cruising') player.state = 'nitro';
+  } else {
+    player.nitro = Math.min(100, player.nitro + 5.5 * dt);
+    if (player.state === 'nitro') player.state = 'cruising';
+  }
+
+  // Lateral steering
+  const steerDir = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+  if (player.state !== 'wrecked') {
+    player.vx += steerDir * pSpec.handling * 6.5 * dt;
+  }
+  player.vx *= Math.exp(-8.5 * dt);
+  player.x = clamp(player.x + player.vx * dt, -0.9, 0.9);
+
+  // Convert mph to meters/sec (1 mph ≈ 0.447 m/s, scaled slightly for crisp arcade cadence)
+  player.distance += player.speedMph * 0.447 * dt;
+
+  // Step Highway Hazards & Player Collisions
+  for (const hz of state.hazards) {
+    if (hz.speedMph > 0) {
+      hz.distance += hz.speedMph * 0.447 * dt;
+    }
+    const distDiff = Math.abs(hz.distance - player.distance);
+    const latDiff = Math.abs(hz.x - player.x);
+
+    if (hz.kind === 'boost') {
+      if (!hz.triggered && distDiff < 9 && latDiff < 0.24) {
+        hz.triggered = true;
+        player.nitro = Math.min(100, player.nitro + 28);
+        player.speedMph = Math.min(pSpec.topSpeedMph + 42, player.speedMph + 26);
+        state.events.push({ type: 'boost', actorName: player.name });
+      }
+    } else if (distDiff < hz.lengthMeters * 0.55 && latDiff < hz.width * 0.72 && player.state !== 'wrecked') {
+      // Traffic crash!
+      hz.distance -= 25;
+      player.armor = Math.max(12, player.armor - 22);
+      player.speedMph = Math.max(52, player.speedMph * 0.52);
+      player.state = 'staggered';
+      player.stateTimer = 0.65;
+      player.hitFlashTimer = 0.16;
+      player.vx = (player.x >= hz.x ? 1 : -1) * 1.4;
+      state.shakeTrauma = Math.min(1, state.shakeTrauma + 0.58);
+      state.events.push({ type: 'crash', actorName: player.name });
+    }
+  }
+
+  // Step 3 Distinct Rival Archetypes
+  const diffScale = state.difficulty === 'hard' ? 1.07 : state.difficulty === 'easy' ? 0.87 : 0.97;
+  for (const r of state.rivals) {
+    const rSpec = BIKE_TIERS[r.bikeId];
+    r.attackCooldown = Math.max(0, r.attackCooldown - dt);
+    r.hitFlashTimer = Math.max(0, r.hitFlashTimer - dt);
+
+    if (r.stateTimer > 0) {
+      r.stateTimer = Math.max(0, r.stateTimer - dt);
+      if (r.stateTimer === 0) {
+        r.state = 'cruising';
+      }
+    }
+
+    if (r.state === 'wrecked') {
+      r.speedMph = Math.max(36, r.speedMph - 60 * dt);
+      r.distance += r.speedMph * 0.447 * dt;
+      continue;
+    }
+
+    // Gentle rubber-banding keeps rivals engaging around the player
+    const gap = r.distance - player.distance;
+    const rubberBand = gap > 220 ? 0.86 : gap < -140 ? 1.12 : 1;
+    const desiredSpd = rSpec.topSpeedMph * 0.86 * diffScale * rubberBand;
+    r.speedMph += (desiredSpd - r.speedMph) * Math.min(1, dt * 2.2);
+    r.distance += r.speedMph * 0.447 * dt;
+
+    // Archetype lateral steering & combat telegraphs
+    if (r.archetype === 'brawler') {
+      if (Math.abs(gap) < 35) {
+        const sideOffset = r.x >= player.x ? 0.28 : -0.28;
+        const targetX = clamp(player.x + sideOffset, -0.84, 0.84);
+        r.vx += (targetX - r.x) * 3.4 * dt;
+
+        // Visible windup telegraph before striking player!
+        if (
+          Math.abs(gap) < 11 &&
+          Math.abs(r.x - player.x) < 0.36 &&
+          r.attackCooldown <= 0 &&
+          r.windupTimer <= 0 &&
+          state.elapsedSec > 3
+        ) {
+          r.windupTimer = 0.48;
+          r.windupSide = player.x < r.x ? 'left' : 'right';
+          r.state = 'windup';
+          r.stateTimer = 0.48;
+        }
+      }
+    } else if (r.archetype === 'blocker') {
+      if (gap > 5 && gap < 65) {
+        r.vx += (player.x - r.x) * 2.4 * dt;
+      }
+    } else {
+      // Speedster weaves smoothly across lanes
+      const waveX = Math.sin(state.elapsedSec * 1.4 + r.distance * 0.01) * 0.65;
+      r.vx += (waveX - r.x) * 2.2 * dt;
+    }
+
+    // Resolve rival telegraphed attack
+    if (r.windupTimer > 0) {
+      r.windupTimer = Math.max(0, r.windupTimer - dt);
+      if (r.windupTimer === 0) {
+        r.attackCooldown = 2.4;
+        r.state = r.windupSide === 'left' ? 'attackLeft' : 'attackRight';
+        r.stateTimer = 0.25;
+        if (
+          Math.abs(r.distance - player.distance) < 12 &&
+          Math.abs(r.x - player.x) < 0.38 &&
+          player.state !== 'hijackLeap'
+        ) {
+          player.armor = Math.max(8, player.armor - 15);
+          player.hitFlashTimer = 0.14;
+          player.vx += (player.x >= r.x ? 1 : -1) * 0.95;
+          state.shakeTrauma = Math.min(1, state.shakeTrauma + 0.32);
+          state.events.push({ type: 'hurt', actorName: r.name });
+        }
+      }
+    }
+
+    r.vx *= Math.exp(-6.5 * dt);
+    r.x = clamp(r.x + r.vx * dt, -0.88, 0.88);
+
+    if (r.finishedAtSec === null && r.distance >= state.finishDistance) {
+      r.finishedAtSec = state.elapsedSec;
+    }
+  }
+
+  // Update hijack target highlight & current race placement (1st .. 6th)
+  const cand = findHijackCandidate(player, state.rivals);
+  state.hijackCandidateId = cand ? cand.id : null;
+
+  const aheadCount = state.rivals.filter((r) => r.distance > player.distance).length;
+  state.placement = aheadCount + 1;
+
+  // Check finish line
+  if (player.distance >= state.finishDistance) {
+    player.distance = state.finishDistance;
+    player.finishedAtSec = state.elapsedSec;
+    state.phase = 'gameover';
+    state.events.push({
+      type: 'finish',
+      actorName: player.name,
+      detail: String(state.placement),
+    });
+  }
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
