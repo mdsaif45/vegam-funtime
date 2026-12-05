@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
   Copy,
+  Crosshair,
   Eye,
   Flame,
   Pause,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react';
 import {
   createCommentaryLine,
+  pixelAtlas,
   soundEngine,
   SPECTATOR_CHEERS,
   type CommentaryLine,
@@ -28,10 +30,13 @@ import {
   stepBikeRace,
   type BikeDifficulty,
   type BikeInput,
+  type BikeRaceMode,
   type BikeRaceState,
+  type BikeTierId,
+  type BikeWeaponId,
 } from '../game/bikeEngine';
 import { buildShareUrl } from '../hooks/useMultiplayerRoom';
-import { ThrottleJackCanvas, type OnlineGhostRacer } from './ThrottleJackCanvas';
+import { ThrottleJack3DCanvas, type OnlineGhostRacer } from './ThrottleJack3DCanvas';
 
 export interface ThrottleJackGameProps {
   roomCode: string;
@@ -79,6 +84,7 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
   onExitHub,
 }) => {
   const [mode, setMode] = useState<'online' | 'solo'>(initialMode);
+  const [raceMode, setRaceMode] = useState<BikeRaceMode>('race');
   const [role, setRole] = useState<'player' | 'spectator'>(initialRole);
   const [difficulty, setDifficulty] = useState<BikeDifficulty>('medium');
   const [playerName, setPlayerName] = useState(
@@ -95,23 +101,40 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
     createCommentaryLine('bike_start'),
   ]);
 
-  // HUD snapshot synced at ~15Hz so React UI stays fast while Canvas renders at 60fps
+  const weaponIcons = useMemo(
+    () => ({
+      bat: pixelAtlas.getWeaponIconUrl('bat'),
+      hockey: pixelAtlas.getWeaponIconUrl('hockey'),
+      gun: pixelAtlas.getWeaponIconUrl('gun'),
+      grenade: pixelAtlas.getWeaponIconUrl('grenade'),
+    }),
+    []
+  );
+
+  // HUD snapshot synced at ~12Hz while 3D WebGL Canvas renders smoothly
   const [hud, setHud] = useState({
-    speedMph: 78,
+    speedMph: 84,
     distance: 0,
     finishDistance: 3000,
     placement: 6,
-    bikeId: 'street-rat' as keyof typeof BIKE_TIERS,
-    armor: 100,
-    maxArmor: 100,
-    nitro: 55,
+    bikeId: 'royal-bullet' as BikeTierId,
+    weapon: 'bat' as BikeWeaponId,
+    ammo: 8,
+    grenades: 3,
+    armor: 115,
+    maxArmor: 115,
+    nitro: 65,
+    postJackSurge: false,
     hijacks: 0,
     kos: 0,
+    stolenBikes: [] as BikeTierId[],
     elapsedSec: 0,
     canHijack: false,
   });
 
-  const stateRef = useRef<BikeRaceState>(createInitialBikeRace(playerName, difficulty));
+  const stateRef = useRef<BikeRaceState>(
+    createInitialBikeRace(playerName, difficulty, Math.random, raceMode)
+  );
   const ghostsRef = useRef<OnlineGhostRacer[]>([]);
   const wsRef = useRef<WebSocket | null>(null);
   const keysRef = useRef({
@@ -125,24 +148,25 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
     strikeLeft: false,
     strikeRight: false,
     strikeAuto: false,
+    fireGun: false,
+    throwGrenade: false,
     hijack: false,
+    selectWeapon: null as BikeWeaponId | null,
   });
 
-  // Sync document.body.dataset.state for clean Game Shell inspection
   useEffect(() => {
     document.body.dataset.state = phase;
   }, [phase]);
 
-  // Ensure initial autoStart immediately launches race physics
   useEffect(() => {
     if (autoStart && role === 'player') {
-      const fresh = createInitialBikeRace(playerName, difficulty);
+      const fresh = createInitialBikeRace(playerName, difficulty, Math.random, raceMode);
       fresh.phase = 'playing';
       stateRef.current = fresh;
       setPhase('playing');
       setRenderVersion((v) => v + 1);
     }
-  }, [autoStart, role, playerName, difficulty]);
+  }, [autoStart, role, playerName, difficulty, raceMode]);
 
   // WebSocket Online Room & Spectator Channel Sync
   useEffect(() => {
@@ -169,8 +193,7 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
           setClientId(msg.clientId);
           if (msg.role === 'spectator') setRole('spectator');
         } else if (msg.type === 'bike:state' && msg.state) {
-          const snap = msg.state as BikeOnlineRoomSnapshot;
-          setOnlineState(snap);
+          setOnlineState(msg.state as BikeOnlineRoomSnapshot);
         }
       } catch {
         // Ignore malformed packets
@@ -183,7 +206,6 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
     };
   }, [roomCode, role]);
 
-  // Update ghost riders ref whenever online room state updates
   useEffect(() => {
     if (!onlineState) {
       ghostsRef.current = [];
@@ -214,14 +236,19 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
 
   const startRace = useCallback(() => {
     soundEngine.playNitroBlast();
-    const fresh = createInitialBikeRace(playerName.trim() || 'Outlaw-1', difficulty);
+    const fresh = createInitialBikeRace(
+      playerName.trim() || 'Outlaw-1',
+      difficulty,
+      Math.random,
+      raceMode
+    );
     fresh.phase = 'playing';
     stateRef.current = fresh;
     setPhase('playing');
     setRenderVersion((v) => v + 1);
     pushCommentary(createCommentaryLine('bike_start'));
     sendWs({ type: 'bike:start' });
-  }, [playerName, difficulty, pushCommentary, sendWs]);
+  }, [playerName, difficulty, raceMode, pushCommentary, sendWs]);
 
   const togglePause = useCallback(() => {
     setPhase((prev) => {
@@ -237,20 +264,27 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
     });
   }, []);
 
+  const selectWeapon = useCallback((w: BikeWeaponId) => {
+    soundEngine.playUiClick();
+    queuedActionsRef.current.selectWeapon = w;
+    stateRef.current.player.weapon = w;
+    setHud((prev) => ({ ...prev, weapon: w }));
+  }, []);
+
   const copyLink = async (type: 'player' | 'spectator' | 'code') => {
     const text =
       type === 'code' ? roomCode : buildShareUrl(roomCode, type, 'throttle-jack');
     try {
       await navigator.clipboard.writeText(text);
     } catch {
-      // Fallback ignored in headless
+      // Ignore headless clipboard fallback
     }
     soundEngine.playUiClick();
     setCopiedType(type);
     window.setTimeout(() => setCopiedType(null), 1600);
   };
 
-  // Keyboard bindings (Drive + Combat + Hijack + Pause + Enter/Space Start)
+  // Keyboard bindings (Drive + Bat/Hockey/Gun + Hijack + Pause)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -285,6 +319,10 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
         }
         keysRef.current.nitro = true;
       }
+      if (k === '1') selectWeapon('bat');
+      if (k === '2') selectWeapon('hockey');
+      if (k === '3') selectWeapon('gun');
+      if (k === '4') selectWeapon('grenade');
       if (k === 'j' || k === 'z') {
         e.preventDefault();
         queuedActionsRef.current.strikeLeft = true;
@@ -297,7 +335,15 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
         e.preventDefault();
         queuedActionsRef.current.strikeAuto = true;
       }
-      if (k === 'e' || k === 'f') {
+      if (k === 'f' || k === 'q') {
+        e.preventDefault();
+        queuedActionsRef.current.fireGun = true;
+      }
+      if (k === 'g') {
+        e.preventDefault();
+        queuedActionsRef.current.throwGrenade = true;
+      }
+      if (k === 'e') {
         e.preventDefault();
         queuedActionsRef.current.hijack = true;
       }
@@ -318,9 +364,9 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [phase, role, startRace, togglePause]);
+  }, [phase, role, startRace, togglePause, selectWeapon]);
 
-  // Main Simulation Step Loop (60Hz fixed-capped dt, HUD sync + WebSocket telemetry)
+  // Main Simulation Step Loop
   useEffect(() => {
     if (phase !== 'playing' || role !== 'player') return;
 
@@ -338,21 +384,33 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
         strikeLeft: queuedActionsRef.current.strikeLeft,
         strikeRight: queuedActionsRef.current.strikeRight,
         strikeAuto: queuedActionsRef.current.strikeAuto,
+        fireGun: queuedActionsRef.current.fireGun,
+        throwGrenade: queuedActionsRef.current.throwGrenade,
         hijack: queuedActionsRef.current.hijack,
+        selectWeapon: queuedActionsRef.current.selectWeapon,
       };
       queuedActionsRef.current.strikeLeft = false;
       queuedActionsRef.current.strikeRight = false;
       queuedActionsRef.current.strikeAuto = false;
+      queuedActionsRef.current.fireGun = false;
+      queuedActionsRef.current.throwGrenade = false;
       queuedActionsRef.current.hijack = false;
+      queuedActionsRef.current.selectWeapon = null;
 
       const st = stateRef.current;
       stepBikeRace(st, input, dt);
 
-      // Trigger SFX & Comedy Commentary on game events
       for (const ev of st.events) {
-        if (ev.type === 'hit') {
-          if (st.player.bikeId === 'viper-gt') soundEngine.playChainWhip();
-          else soundEngine.playBikePunch();
+        if (ev.type === 'shoot') {
+          soundEngine.playGunshot();
+        } else if (ev.type === 'explosion') {
+          soundEngine.playExplosion();
+        } else if (ev.type === 'pickup') {
+          soundEngine.playPickup();
+        } else if (ev.type === 'hit') {
+          if (ev.weapon === 'hockey') soundEngine.playHockeySlap();
+          else if (ev.weapon === 'gun') soundEngine.playBikePunch();
+          else soundEngine.playBatCrack();
         } else if (ev.type === 'ko') {
           soundEngine.playChainWhip();
           pushCommentary(createCommentaryLine('bike_ko', { player: ev.actorName }));
@@ -382,7 +440,7 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
       }
 
       hudTimer += dt;
-      if (hudTimer >= 0.075 || st.phase === 'gameover') {
+      if (hudTimer >= 0.08 || st.phase === 'gameover') {
         hudTimer = 0;
         setHud({
           speedMph: Math.round(st.player.speedMph),
@@ -390,11 +448,16 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
           finishDistance: st.finishDistance,
           placement: st.placement,
           bikeId: st.player.bikeId,
+          weapon: st.player.weapon,
+          ammo: st.player.ammo,
+          grenades: st.player.grenades,
           armor: Math.round(st.player.armor),
           maxArmor: st.player.maxArmor,
           nitro: Math.round(st.player.nitro),
+          postJackSurge: st.player.postJackBoostTimer > 0,
           hijacks: st.player.hijacks,
           kos: st.player.kos,
+          stolenBikes: [...st.player.stolenBikes],
           elapsedSec: st.elapsedSec,
           canHijack: Boolean(st.hijackCandidateId),
         });
@@ -498,7 +561,9 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
               <div className="space-y-3.5">
                 {sortedRacers.map((r, idx) => {
                   const pct = Math.min(100, Math.round((r.distance / 3000) * 100));
-                  const spec = BIKE_TIERS[(r.bikeId as keyof typeof BIKE_TIERS) || 'street-rat'];
+                  const spec =
+                    BIKE_TIERS[(r.bikeId as BikeTierId) || 'royal-bullet'] ??
+                    BIKE_TIERS['royal-bullet'];
                   return (
                     <div key={r.id} className="rounded-xl bg-[#0E0B12] border border-stone-800 p-3.5">
                       <div className="flex items-center justify-between text-xs mb-2">
@@ -566,19 +631,19 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
   }
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-[#0E0B12] text-stone-100 select-none">
-      {/* Full-Viewport Live Highway Canvas */}
-      <ThrottleJackCanvas
+    <div className="relative h-screen w-screen overflow-hidden bg-[#120A19] text-stone-100 select-none">
+      {/* Full-Viewport 3D Pixel-World Three.js Canyon Highway Arena */}
+      <ThrottleJack3DCanvas
         stateRef={stateRef}
         ghostsRef={ghostsRef}
         phase={phase}
         renderVersion={renderVersion}
       />
 
-      {/* Playing Perimeter HUD (Compact, High-Contrast, Zero Backdrop Blur) */}
+      {/* Playing Perimeter HUD */}
       {phase !== 'title' && (
         <>
-          <div className="pointer-events-none absolute top-0 left-0 right-0 z-20 flex items-center justify-between gap-3 px-4 py-3 bg-[#0E0B12]/90 border-b border-orange-950/70">
+          <div className="pointer-events-none absolute top-0 left-0 right-0 z-20 flex items-center justify-between gap-3 px-4 py-2.5 bg-[#0E0B12]/90 border-b border-orange-950/70">
             {/* Left Cluster: Exit + Room Code + Placement */}
             <div className="pointer-events-auto flex items-center gap-2.5 shrink-0">
               <button
@@ -600,12 +665,19 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
               <div className="px-3 py-1 rounded-lg bg-lime-500 text-stone-950 font-vf-display text-lg font-bold tracking-wide leading-none tabular-nums">
                 {formatOrdinal(hud.placement)} <span className="text-xs font-sans font-bold">/ 6</span>
               </div>
+              {hud.postJackSurge && (
+                <span className="px-2.5 py-1 rounded-lg bg-orange-500 text-stone-950 font-vf-mono text-[11px] font-black uppercase tracking-wider">
+                  JACK SURGE!
+                </span>
+              )}
             </div>
 
-            {/* Center Cluster: Highway Distance Progress */}
+            {/* Center Cluster: Active Bike Class + Highway Distance Progress */}
             <div className="hidden md:flex flex-1 max-w-md flex-col gap-1 px-2">
               <div className="flex items-center justify-between text-[11px] font-vf-mono text-stone-300 tabular-nums">
-                <span className="text-lime-400 font-bold uppercase">{activeBikeSpec.name}</span>
+                <span className="font-bold uppercase" style={{ color: activeBikeSpec.accent }}>
+                  T{activeBikeSpec.tier} · {activeBikeSpec.name} ({activeBikeSpec.category})
+                </span>
                 <span>
                   {hud.distance}m / {hud.finishDistance}m
                 </span>
@@ -619,7 +691,7 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
             </div>
 
             {/* Right Cluster: Speedometer, Armor, Nitro, Mute, Pause */}
-            <div className="pointer-events-auto flex items-center gap-3 shrink-0">
+            <div className="pointer-events-auto flex items-center gap-2.5 shrink-0">
               <div className="flex items-center gap-3 bg-[#17121E] border border-stone-800 rounded-lg px-3 py-1">
                 <div className="text-right tabular-nums">
                   <div className="font-vf-display text-xl font-bold leading-none text-lime-400">
@@ -669,46 +741,107 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
             </div>
           </div>
 
-          {/* Bottom Combat & Commentary Dock */}
-          <div className="pointer-events-none absolute bottom-0 left-0 right-0 z-20 flex flex-col sm:flex-row items-center justify-between gap-2 px-4 py-2.5 bg-[#0E0B12]/90 border-t border-orange-950/70">
-            <div className="flex items-center gap-2 text-xs text-stone-200 truncate max-w-xl">
+          {/* Bottom 3D Pixel Arsenal & Combat Action Dock */}
+          <div className="pointer-events-none absolute bottom-0 left-0 right-0 z-20 flex flex-wrap items-center justify-between gap-2 px-4 py-2 bg-[#0E0B12]/92 border-t border-orange-950/70">
+            {/* Left: Pixel-Art Weapon Switcher (Bat / Hockey / Shotgun / Molotov Frag) */}
+            <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
+              {(
+                [
+                  { id: 'bat', keyLabel: '1', name: 'Bat' },
+                  { id: 'hockey', keyLabel: '2', name: 'Hockey' },
+                  { id: 'gun', keyLabel: '3', name: `Gun (${hud.ammo})` },
+                  { id: 'grenade', keyLabel: '4', name: `Frag (${hud.grenades})` },
+                ] as const
+              ).map((item) => {
+                const active = hud.weapon === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => selectWeapon(item.id)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'bg-orange-500/25 border-orange-400 text-amber-200'
+                        : 'bg-[#1A1423] border-stone-800 text-stone-400 hover:text-stone-100'
+                    }`}
+                  >
+                    {weaponIcons[item.id] && (
+                      <img
+                        src={weaponIcons[item.id]}
+                        alt={item.name}
+                        width={22}
+                        height={22}
+                        style={{ imageRendering: 'pixelated' }}
+                        className="shrink-0"
+                      />
+                    )}
+                    <span className="font-vf-mono text-[10px] text-stone-400">[{item.keyLabel}]</span>
+                    <span>{item.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Center: Live Booth Announcer Ticker */}
+            <div className="hidden 2xl:flex items-center gap-2 text-xs text-stone-200 truncate max-w-sm">
               <span className="font-vf-display uppercase tracking-wider text-orange-400 shrink-0">
                 Booth:
               </span>
               <span className="truncate">{latestCommentary?.text}</span>
             </div>
 
-            <div className="pointer-events-auto flex items-center gap-2 shrink-0">
+            {/* Right: Instant Combat & Hijack Controls */}
+            <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => {
                   queuedActionsRef.current.strikeLeft = true;
                 }}
-                className="px-3 py-1.5 rounded-lg bg-[#1F1828] hover:bg-orange-500 hover:text-stone-950 text-xs font-bold text-stone-100 cursor-pointer whitespace-nowrap"
+                className="px-2.5 py-1.5 rounded-lg bg-[#1F1828] hover:bg-orange-500 hover:text-stone-950 text-xs font-bold text-stone-100 cursor-pointer whitespace-nowrap"
               >
-                Strike Left [J]
+                Swing L [J]
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  queuedActionsRef.current.fireGun = true;
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-orange-500/20 border border-orange-500/60 hover:bg-orange-400 hover:text-stone-950 text-xs font-bold text-orange-300 cursor-pointer whitespace-nowrap"
+              >
+                <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
+                Shoot [F]
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  queuedActionsRef.current.throwGrenade = true;
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-500/20 border border-red-500/60 hover:bg-red-500 hover:text-white text-xs font-bold text-red-300 cursor-pointer whitespace-nowrap"
+              >
+                <Flame className="w-3.5 h-3.5" aria-hidden="true" />
+                Frag [G]
               </button>
               <button
                 type="button"
                 onClick={() => {
                   queuedActionsRef.current.hijack = true;
                 }}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold uppercase tracking-wide cursor-pointer whitespace-nowrap transition-colors ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-extrabold uppercase tracking-wide cursor-pointer whitespace-nowrap transition-colors ${
                   hud.canHijack
                     ? 'bg-lime-400 text-stone-950 shadow-lg'
                     : 'bg-[#1F1828] text-stone-400 hover:text-stone-200'
                 }`}
               >
-                Hijack Bike [E]
+                Hijack [E]
               </button>
               <button
                 type="button"
                 onClick={() => {
                   queuedActionsRef.current.strikeRight = true;
                 }}
-                className="px-3 py-1.5 rounded-lg bg-[#1F1828] hover:bg-orange-500 hover:text-stone-950 text-xs font-bold text-stone-100 cursor-pointer whitespace-nowrap"
+                className="px-2.5 py-1.5 rounded-lg bg-[#1F1828] hover:bg-orange-500 hover:text-stone-950 text-xs font-bold text-stone-100 cursor-pointer whitespace-nowrap"
               >
-                Strike Right [L]
+                Swing R [L]
               </button>
               <button
                 type="button"
@@ -722,7 +855,7 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
                 onMouseLeave={() => {
                   keysRef.current.nitro = false;
                 }}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-lime-500/20 border border-lime-500/60 hover:bg-lime-400 hover:text-stone-950 text-xs font-bold text-lime-300 cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-lime-500/20 border border-lime-500/60 hover:bg-lime-400 hover:text-stone-950 text-xs font-bold text-lime-300 cursor-pointer whitespace-nowrap"
               >
                 <Zap className="w-3.5 h-3.5" aria-hidden="true" />
                 Nitro [Shift]
@@ -734,9 +867,8 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
 
       {/* Title & Room Lobby Overlay */}
       {phase === 'title' && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center p-4 bg-[#0E0B12]/80 overflow-y-auto">
-          <div className="w-full max-w-4xl rounded-2xl bg-[#17121E] border border-orange-500/35 shadow-2xl overflow-hidden">
-            {/* Compact Top Utility Row */}
+        <div className="absolute inset-0 z-30 flex items-center justify-center p-4 bg-[#0E0B12]/72 overflow-y-auto">
+          <div className="w-full max-w-4xl rounded-2xl bg-[#17121E]/95 border border-orange-500/40 shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between gap-3 px-6 py-3.5 border-b border-stone-800 bg-[#120D18]">
               <button
                 type="button"
@@ -761,24 +893,26 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
             </div>
 
             <div className="p-6 md:p-7 grid grid-cols-1 lg:grid-cols-12 gap-6">
-              {/* Left 7 cols: Title, Setup Controls, CTA */}
-              <div className="lg:col-span-7 flex flex-col justify-between gap-5">
+              <div className="lg:col-span-7 flex flex-col justify-between gap-4">
                 <div>
                   <p className="text-xs font-semibold uppercase tracking-wider text-orange-400 mb-1">
-                    Motorcycle Combat Racing · Mid-Race Hijacking
+                    3D Pixel-World Motorcycle Combat · Inspired by Jacked
                   </p>
                   <h1 className="font-vf-display text-4xl sm:text-5xl font-bold uppercase tracking-tight text-white leading-none">
                     Throttle Jack: Nitro Brawl
                   </h1>
-                  <p className="mt-2.5 text-sm text-stone-300 leading-relaxed">
-                    Start on a beat-up Street Rat 250. Pull alongside rivals, swing weapons to
-                    stagger them, and hit <strong className="text-lime-400">[E]</strong> to leap
-                    onto and steal their 194 mph superbike mid-race.
+                  <p className="mt-2 text-sm text-stone-300 leading-relaxed">
+                    Start on a classic <strong className="text-emerald-300">Royal Bullet 350</strong>,
+                    brawl rivals with a <strong className="text-amber-300">Bat</strong>,{' '}
+                    <strong className="text-sky-300">Hockey Stick</strong>,{' '}
+                    <strong className="text-orange-400">Shotgun</strong> &amp;{' '}
+                    <strong className="text-red-400">Molotov Frags</strong> — then press{' '}
+                    <strong className="text-lime-400">[E]</strong> mid-race to hijack faster Scramblers,
+                    Heavy Choppers, Superbikes &amp; the 212 mph Jet Turbine!
                   </p>
                 </div>
 
-                {/* Setup Form Controls */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label
                       htmlFor="tj-rider-name"
@@ -797,7 +931,7 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
 
                   <div>
                     <span className="block text-xs font-semibold text-stone-400 mb-1">
-                      Race Mode
+                      Lobby Session
                     </span>
                     <div className="grid grid-cols-2 p-1 h-10 rounded-lg bg-[#0E0B12] border border-stone-700">
                       <button
@@ -826,41 +960,73 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
                   </div>
                 </div>
 
-                <div>
-                  <span className="block text-xs font-semibold text-stone-400 mb-1.5">
-                    Rival Difficulty
-                  </span>
-                  <div className="grid grid-cols-3 gap-2">
-                    {(['easy', 'medium', 'hard'] as const).map((diff) => (
-                      <button
-                        key={diff}
-                        type="button"
-                        onClick={() => setDifficulty(diff)}
-                        className={`py-2 rounded-lg text-xs font-bold uppercase tracking-wide border transition-colors cursor-pointer ${
-                          difficulty === diff
-                            ? 'bg-orange-500/20 border-orange-400 text-orange-300'
-                            : 'bg-[#0E0B12] border-stone-800 text-stone-400 hover:text-stone-200'
-                        }`}
-                      >
-                        {diff}
-                      </button>
-                    ))}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <span className="block text-xs font-semibold text-stone-400 mb-1.5">
+                      Event Type
+                    </span>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(
+                        [
+                          { id: 'race', label: 'Outlaw Race' },
+                          { id: 'jack-it', label: 'Jack It! Brawl' },
+                        ] as const
+                      ).map((ev) => (
+                        <button
+                          key={ev.id}
+                          type="button"
+                          onClick={() => setRaceMode(ev.id)}
+                          className={`py-2 rounded-lg text-xs font-bold uppercase tracking-wide border transition-colors cursor-pointer ${
+                            raceMode === ev.id
+                              ? 'bg-lime-500/20 border-lime-400 text-lime-300'
+                              : 'bg-[#0E0B12] border-stone-800 text-stone-400 hover:text-stone-200'
+                          }`}
+                        >
+                          {ev.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <span className="block text-xs font-semibold text-stone-400 mb-1.5">
+                      Rival Difficulty
+                    </span>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(['easy', 'medium', 'hard'] as const).map((diff) => (
+                        <button
+                          key={diff}
+                          type="button"
+                          onClick={() => setDifficulty(diff)}
+                          className={`py-2 rounded-lg text-xs font-bold uppercase tracking-wide border transition-colors cursor-pointer ${
+                            difficulty === diff
+                              ? 'bg-orange-500/20 border-orange-400 text-orange-300'
+                              : 'bg-[#0E0B12] border-stone-800 text-stone-400 hover:text-stone-200'
+                          }`}
+                        >
+                          {diff}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
 
                 {/* Controls Strip */}
                 <div className="rounded-xl bg-[#0E0B12] border border-stone-800 px-4 py-2.5 text-xs text-stone-300 flex flex-wrap gap-x-4 gap-y-1">
                   <span>
-                    <strong className="text-lime-400">W/A/S/D</strong> or Arrows Steer
+                    <strong className="text-lime-400">WASD / Arrows</strong> Steer
                   </span>
                   <span>
-                    <strong className="text-orange-400">Space / J / L</strong> Strike
+                    <strong className="text-amber-300">1–4</strong> Bat · Hockey · Gun · Frag
                   </span>
                   <span>
-                    <strong className="text-lime-400">E</strong> Hijack Staggered Bike
+                    <strong className="text-orange-400">J / L</strong> Swing ·{' '}
+                    <strong className="text-orange-400">F</strong> Shoot ·{' '}
+                    <strong className="text-red-400">G</strong> Frag
                   </span>
                   <span>
-                    <strong className="text-amber-300">Shift</strong> Nitro Boost
+                    <strong className="text-lime-400">E</strong> Hijack ·{' '}
+                    <strong className="text-lime-400">Shift</strong> Nitro
                   </span>
                 </div>
 
@@ -872,7 +1038,7 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
                     className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-lime-400 hover:bg-lime-300 text-stone-950 font-vf-display text-xl font-bold uppercase tracking-wide transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <Play className="w-5 h-5 fill-current" aria-hidden="true" />
-                    Start Race
+                    Start 3D Race
                   </button>
 
                   {mode === 'online' && (
@@ -906,35 +1072,36 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
                 </div>
               </div>
 
-              {/* Right 5 cols: Stealable Superbikes Roster + Online Room Riders */}
-              <div className="lg:col-span-5 rounded-xl bg-[#0E0B12] border border-stone-800 p-4 flex flex-col justify-between gap-4">
+              <div className="lg:col-span-5 rounded-xl bg-[#0E0B12] border border-stone-800 p-4 flex flex-col justify-between gap-3">
                 <div>
-                  <div className="flex items-center justify-between mb-3">
+                  <div className="flex items-center justify-between mb-2.5">
                     <h2 className="font-vf-display text-lg uppercase tracking-wide text-orange-400 flex items-center gap-1.5">
                       <Swords className="w-4 h-4" aria-hidden="true" />
-                      Stealable Bike Tiers
+                      5 Stealable 3D Bike Classes
                     </h2>
-                    <span className="text-[11px] text-stone-400">Weaken & Jack</span>
+                    <span className="text-[11px] text-stone-400">Weaken &amp; Jack</span>
                   </div>
-                  <div className="space-y-2">
+                  <div className="space-y-1.5">
                     {Object.values(BIKE_TIERS).map((spec) => (
                       <div
                         key={spec.id}
-                        className="flex items-center justify-between rounded-lg bg-[#17121E] border border-stone-800/80 px-3 py-2"
+                        className="flex items-center justify-between rounded-lg bg-[#17121E] border border-stone-800/80 px-3 py-1.5"
                       >
-                        <div className="flex items-center gap-2.5">
+                        <div className="flex items-center gap-2.5 min-w-0">
                           <span
-                            className="w-2.5 h-7 rounded-sm shrink-0"
+                            className="w-2.5 h-8 rounded-sm shrink-0"
                             style={{ backgroundColor: spec.color }}
                           />
-                          <div>
-                            <div className="text-xs font-bold text-white">
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-white truncate">
                               T{spec.tier} · {spec.name}
                             </div>
-                            <div className="text-[11px] text-stone-400">{spec.weaponName}</div>
+                            <div className="text-[11px] text-stone-400 truncate">
+                              {spec.category} · ARM {spec.maxArmor} · {spec.weaponName}
+                            </div>
                           </div>
                         </div>
-                        <span className="font-vf-mono text-xs font-semibold text-lime-400 tabular-nums">
+                        <span className="font-vf-mono text-xs font-semibold text-lime-400 tabular-nums shrink-0 ml-2">
                           {spec.topSpeedMph} mph
                         </span>
                       </div>
@@ -942,13 +1109,13 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
                   </div>
                 </div>
 
-                <div className="pt-3 border-t border-stone-800 flex items-center justify-between text-xs text-stone-400">
+                <div className="pt-2.5 border-t border-stone-800 flex items-center justify-between text-xs text-stone-400">
                   <span className="inline-flex items-center gap-1.5">
                     <Users className="w-3.5 h-3.5 text-lime-400" aria-hidden="true" />
                     {onlineState?.racers.length ?? 1} in room · {onlineState?.spectators.length ?? 0}{' '}
                     watching
                   </span>
-                  <span className="font-vf-mono text-stone-300">3,000m Sprint</span>
+                  <span className="font-vf-mono text-stone-300">3,000m Route 66</span>
                 </div>
               </div>
             </div>
@@ -958,7 +1125,7 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
 
       {/* Paused Modal */}
       {phase === 'paused' && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#0E0B12]/80 p-4">
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#0E0B12]/78 p-4">
           <div className="w-full max-w-sm rounded-2xl bg-[#17121E] border border-orange-500/40 p-6 text-center shadow-2xl">
             <h2 className="font-vf-display text-3xl uppercase tracking-wide text-white">
               Race Paused
@@ -1026,8 +1193,16 @@ export const ThrottleJackGame: React.FC<ThrottleJackGameProps> = ({
             </div>
 
             <p className="mt-3 text-xs text-stone-400">
-              Crossed the line riding: <strong className="text-lime-300">{activeBikeSpec.name}</strong>
+              Crossed the line riding:{' '}
+              <strong className="text-lime-300">
+                {activeBikeSpec.name} ({activeBikeSpec.category})
+              </strong>
             </p>
+            {hud.stolenBikes.length > 0 && (
+              <p className="mt-1 text-[11px] text-amber-300">
+                Stolen Garage: {hud.stolenBikes.map((id) => BIKE_TIERS[id].name).join(' · ')}
+              </p>
+            )}
 
             <div className="mt-5 flex items-center gap-3">
               <button

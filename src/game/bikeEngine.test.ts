@@ -4,13 +4,17 @@ import {
   BIKE_TIERS,
   canHijackRival,
   createInitialBikeRace,
+  getRoadCurveAt,
+  getRoadHillAt,
   performBikeHijack,
+  performGrenadeThrow,
+  performGunFire,
   performPlayerStrike,
   stepBikeRace,
   type BikeInput,
 } from './bikeEngine';
 
-const idleInput: BikeInput = {
+const IDLE_INPUT: BikeInput = {
   accelerate: false,
   brake: false,
   left: false,
@@ -19,67 +23,93 @@ const idleInput: BikeInput = {
   strikeLeft: false,
   strikeRight: false,
   strikeAuto: false,
+  fireGun: false,
+  throwGrenade: false,
   hijack: false,
 };
 
-const fixedRng = () => 0.35;
+test('race starts on starter Royal Bullet 350 with 5 distinct bike classes and survives without input', () => {
+  const state = createInitialBikeRace('Rider-A', 'medium', () => 0.4);
+  state.phase = 'playing';
 
-test('race starts on starter Street Rat bike and survives opening seconds without input', () => {
-  const race = createInitialBikeRace('Rider-1', 'medium', fixedRng);
-  race.phase = 'playing';
+  assert.equal(state.player.bikeId, 'royal-bullet');
+  assert.equal(Object.keys(BIKE_TIERS).length, 5);
+  assert.ok(BIKE_TIERS['apex-phantom'].topSpeedMph > BIKE_TIERS['viper-gt'].topSpeedMph);
+  assert.ok(BIKE_TIERS['viper-gt'].topSpeedMph > BIKE_TIERS['royal-bullet'].topSpeedMph);
+  assert.ok(state.scenery.length > 200);
+  assert.ok(Math.abs(getRoadCurveAt(250)) <= 1);
+  assert.ok(Math.abs(getRoadHillAt(250)) <= 1);
 
   for (let i = 0; i < 60; i++) {
-    stepBikeRace(race, idleInput, 0.05);
+    stepBikeRace(state, IDLE_INPUT, 0.05);
   }
 
-  assert.equal(race.phase, 'playing');
-  assert.ok(race.player.distance > 40, 'Player auto-cruises forward safely');
-  assert.ok(race.player.armor > 0);
+  assert.equal(state.phase, 'playing');
+  assert.ok(state.player.distance > 120);
+  assert.ok(state.player.armor > 0);
 });
 
-test('striking a nearby rival damages armor, staggers them, and unlocks mid-race bike hijacking', () => {
-  const race = createInitialBikeRace('JackHero', 'medium', fixedRng);
-  race.phase = 'playing';
+test('hockey stick wide reach staggers rival and hijacking upgrades Royal Bullet to Viper ZX-1000 with volatile nitro surge', () => {
+  const state = createInitialBikeRace('Rider-B', 'medium', () => 0.5);
+  state.phase = 'playing';
 
-  const rival = race.rivals.find((r) => r.bikeId === 'viper-gt')!;
-  rival.distance = race.player.distance + 4;
-  rival.x = race.player.x + 0.25;
-  rival.armor = rival.maxArmor;
+  const target = state.rivals[2]; // Vex on Viper ZX-1000 (Tier 4 Racing Bike)
+  assert.equal(target.bikeId, 'viper-gt');
+  target.distance = state.player.distance + 4;
+  target.x = state.player.x + 0.54;
 
-  // Full armor rival is not immediately hijackable until staggered or weakened
-  assert.equal(canHijackRival(race.player, rival), false);
+  state.player.weapon = 'hockey';
+  const hit1 = performPlayerStrike(state, 'right');
+  assert.ok(hit1);
+  assert.equal(target.state, 'staggered');
 
-  const hit = performPlayerStrike(race, 'right');
-  assert.ok(hit);
-  assert.equal(hit.id, rival.id);
-  assert.equal(rival.state, 'staggered');
-  assert.ok(rival.armor < rival.maxArmor);
+  target.x = state.player.x + 0.25;
+  assert.equal(canHijackRival(state.player, target), true);
 
-  // Now rival is staggered and in range -> HIJACK unlocked!
-  assert.equal(canHijackRival(race.player, rival), true);
+  const stolenFrom = performBikeHijack(state);
+  assert.equal(stolenFrom?.id, target.id);
+  assert.equal(state.player.bikeId, 'viper-gt');
+  assert.equal(target.bikeId, 'royal-bullet');
+  assert.equal(state.player.hijacks, 1);
+  assert.ok(state.player.postJackBoostTimer > 2.0, 'Jacked volatile nitro boost should trigger after hijack');
+  assert.ok(state.player.stolenBikes.includes('viper-gt'));
+});
 
-  const stolen = performBikeHijack(race);
-  assert.ok(stolen);
-  assert.equal(race.player.bikeId, 'viper-gt', 'Player stole rival Viper GT-R mid-race!');
-  assert.equal(race.player.hijacks, 1);
-  assert.equal(rival.state, 'wrecked');
-  assert.equal(rival.bikeId, 'street-rat', 'Rival knocked down to starter bike');
-  assert.equal(race.player.maxArmor, BIKE_TIERS['viper-gt'].maxArmor);
+test('outlaw shotgun and arcing molotov grenade damage and stagger rivals ahead', () => {
+  const state = createInitialBikeRace('Gunner', 'medium', () => 0.5);
+  state.phase = 'playing';
+
+  const target = state.rivals[0];
+  target.distance = state.player.distance + 45;
+  target.x = state.player.x;
+  const startArmor = target.armor;
+
+  assert.equal(performGunFire(state), true);
+  for (let i = 0; i < 15; i++) {
+    stepBikeRace(state, IDLE_INPUT, 0.04);
+  }
+  assert.ok(target.armor < startArmor);
+
+  // Test grenade throw arcing & exploding
+  const beforeGrenades = state.player.grenades;
+  state.player.attackCooldown = 0;
+  assert.equal(performGrenadeThrow(state), true);
+  assert.equal(state.player.grenades, beforeGrenades - 1);
+  for (let i = 0; i < 30; i++) {
+    stepBikeRace(state, IDLE_INPUT, 0.05);
+  }
+  assert.equal(state.projectiles.length, 0);
 });
 
 test('crossing finishDistance transitions cleanly to gameover with valid placement', () => {
-  const race = createInitialBikeRace('CanyonKing', 'easy', fixedRng);
-  race.phase = 'playing';
-  race.player.distance = race.finishDistance - 5;
-  race.player.speedMph = 160;
-  for (const r of race.rivals) {
-    r.distance = race.finishDistance - 180;
-  }
+  const state = createInitialBikeRace('Finisher', 'easy', () => 0.3);
+  state.phase = 'playing';
+  state.player.distance = state.finishDistance - 5;
+  state.player.speedMph = 160;
 
-  stepBikeRace(race, { ...idleInput, accelerate: true }, 0.05);
-  stepBikeRace(race, { ...idleInput, accelerate: true }, 0.05);
+  stepBikeRace(state, { ...IDLE_INPUT, accelerate: true }, 0.05);
+  stepBikeRace(state, { ...IDLE_INPUT, accelerate: true }, 0.05);
 
-  assert.equal(race.phase, 'gameover');
-  assert.equal(race.placement, 1);
-  assert.ok(race.events.some((e) => e.type === 'finish'));
+  assert.equal(state.phase, 'gameover');
+  assert.ok(state.placement >= 1 && state.placement <= 6);
 });

@@ -5,6 +5,7 @@ export const GENERATED_ASSETS = {
   tugArenaBackdrop: '/src/assets/images/tug_arena_backdrop_1796326713631.jpg',
   throttleJackCardArt: '/src/assets/images/throttle_jack_card_art_1796336743327.jpg',
   throttleJackBackdrop: '/src/assets/images/throttle_jack_backdrop_1796336744733.jpg',
+  throttleJackPixelSky: '/src/assets/images/pixel_canyon_sky_horizon_1796339149688.jpg',
 } as const;
 
 export interface GameCatalogItem {

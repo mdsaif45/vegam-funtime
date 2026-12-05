@@ -369,7 +369,7 @@ async function startServer(): Promise<void> {
             bRoom.racers.set(session.id, {
               id: session.id,
               name: safeName,
-              bikeId: 'street-rat',
+              bikeId: 'royal-bullet',
               distance: 0,
               x: 0,
               speedMph: 0,
@@ -407,8 +407,16 @@ async function startServer(): Promise<void> {
             racer.speedMph = Math.max(0, Math.min(260, Number(bMsg.speedMph) || 0));
             racer.hijacks = Math.max(0, Math.min(99, Number(bMsg.hijacks) || 0));
             racer.kos = Math.max(0, Math.min(99, Number(bMsg.kos) || 0));
-            const bikeStr = String(bMsg.bikeId || 'street-rat');
-            if (['street-rat', 'iron-hog', 'viper-gt', 'apex-phantom'].includes(bikeStr)) {
+            const bikeStr = String(bMsg.bikeId || 'royal-bullet');
+            if (
+              [
+                'royal-bullet',
+                'baja-scrambler',
+                'iron-chopper',
+                'viper-gt',
+                'apex-phantom',
+              ].includes(bikeStr)
+            ) {
               racer.bikeId = bikeStr;
             }
             if (typeof bMsg.finishedAtSec === 'number') {
